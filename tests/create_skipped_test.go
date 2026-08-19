@@ -22,9 +22,11 @@ import (
 	"testing"
 
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 )
@@ -32,11 +34,10 @@ import (
 func TestAccountCreation_CreateCallsWithInitCodesTooLargeAreSkipped(t *testing.T) {
 
 	testSizes := map[string]int{
-		"Sonic":   50000,
-		"Allegro": 50000,
-		// From Brio onwards, the limit is doubled
-		"Brio":  50000 * 2,
-		"Canto": 50000 * 2,
+		"Sonic":   params.MaxInitCodeSize + 1,
+		"Allegro": params.MaxInitCodeSize + 1,
+		"Brio":    opera.SonicBrioMaxInitCodeSize + 1,
+		"Canto":   params.MaxInitCodeSizeAmsterdam + 1,
 	}
 
 	for name, version := range opera.GetAllHardForksInOrder() {
@@ -78,8 +79,14 @@ func TestAccountCreation_CreateCallsWithInitCodesTooLargeAreSkipped(t *testing.T
 
 			// Emit the creation in one event with a simple transaction, so the
 			// block holding the simple transaction is the one that skipped it.
+			simpleTxGas, err := client.EstimateGas(t.Context(), ethereum.CallMsg{
+				From:  other.Address(),
+				To:    &common.Address{0x42},
+				Value: big.NewInt(42),
+			})
+			require.NoError(t, err)
 			simpleTx := SignTransaction(t, chainId, &types.LegacyTx{
-				Gas:      21000,
+				Gas:      simpleTxGas,
 				GasPrice: gasPrice,
 				To:       &common.Address{0x42},
 				Value:    big.NewInt(42),

@@ -131,7 +131,7 @@ func TestDoCall_GasPriceFollowsOverriddenBaseFee(t *testing.T) {
 
 			result, err := DoCall(t.Context(), backend, test.args(gasPriceTestSender, gasPriceTestContract),
 				rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber),
-				nil, test.overrides, time.Second, 10_000_000, nil)
+				nil, test.overrides, time.Second, 10_000_000, nil, true)
 			require.NoError(t, err)
 			require.False(t, result.Failed(), "call failed: %v", result.Err)
 			requireGasPriceAndBaseFee(t, test, result.ReturnData)
@@ -153,7 +153,7 @@ func TestDoCall_PreArgsGasPriceFollowsOverriddenBaseFee(t *testing.T) {
 			preArgs := []TransactionArgs{test.args(preSender, gasPriceTestContract)}
 			result, err := DoCall(t.Context(), backend, test.args(gasPriceTestSender, gasPriceTestContract),
 				rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber),
-				nil, test.overrides, time.Second, 10_000_000, preArgs)
+				nil, test.overrides, time.Second, 10_000_000, preArgs, true)
 			require.NoError(t, err)
 			require.False(t, result.Failed(), "call failed: %v", result.Err)
 		})

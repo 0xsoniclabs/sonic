@@ -97,6 +97,16 @@ func TestGetVmConfig_BrioUpgrade_CopiesMaxEventGasValue(t *testing.T) {
 	require.False(t, &rules.Economy.Gas.MaxEventGas == vmConfig.MaxTxGas)
 }
 
+func TestGetVmConfig_CantoUpgrade_CapsTheExecutionGasAtWhatAnEventCanCarry(t *testing.T) {
+	rules := opera.FakeNetRules(opera.GetCantoUpgrades())
+
+	vmConfig := opera.GetVmConfig(rules)
+
+	require.NotNil(t, vmConfig.MaxTxGas)
+	require.Equal(t, rules.MaxTxExecutionGas(), *vmConfig.MaxTxGas)
+	require.Less(t, *vmConfig.MaxTxGas, rules.Economy.Gas.MaxEventGas)
+}
+
 func TestCodeSizeLimits_BrioSetsCustomCodeSizeLimits(t *testing.T) {
 	tests := map[string]bool{
 		"Allegro": false,
@@ -136,6 +146,9 @@ func TestCodeSizeLimits_CreateOpcodesHaveTheSameInitCodeSizeLimitInAllInterprete
 		limit := uint64(params.MaxInitCodeSize)
 		if upgrades.Brio {
 			limit = opera.SonicBrioVMCreateMaxInitCodeSize
+		}
+		if upgrades.Canto {
+			limit = params.MaxInitCodeSizeAmsterdam
 		}
 		for _, op := range []vm.OpCode{vm.CREATE, vm.CREATE2} {
 			for size, wantSuccess := range map[uint64]bool{limit: true, limit + 1: false} {
@@ -204,10 +217,11 @@ func createWithInitCodeSize(
 		0,
 	)
 	blockContext := vm.BlockContext{
-		CanTransfer: core.CanTransfer,
-		Transfer:    core.Transfer,
-		BlockNumber: big.NewInt(0),
-		Random:      &common.Hash{},
+		CanTransfer:      core.CanTransfer,
+		Transfer:         core.Transfer,
+		BlockNumber:      big.NewInt(0),
+		Random:           &common.Hash{},
+		CostPerStateByte: params.CostPerStateByte,
 	}
 	evm := vm.NewEVM(blockContext, stateDB, chainConfig, vmConfig)
 	ret, gasLeft, err := evm.Call(common.Address{2}, factory, nil, vm.NewGasBudget(10_000_000, 0), uint256.NewInt(0))

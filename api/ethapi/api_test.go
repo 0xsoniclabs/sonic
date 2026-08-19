@@ -663,11 +663,12 @@ func TestBlockStateOverrides(t *testing.T) {
 	setExpectedStateCalls(mockState)
 
 	expectedBlockCtx := &vm.BlockContext{
-		BlockNumber: big.NewInt(5),
-		Time:        0,
-		Difficulty:  big.NewInt(1),
-		BaseFee:     big.NewInt(1234),
-		BlobBaseFee: big.NewInt(1),
+		BlockNumber:      big.NewInt(5),
+		Time:             0,
+		Difficulty:       big.NewInt(1),
+		BaseFee:          big.NewInt(1234),
+		BlobBaseFee:      big.NewInt(1),
+		CostPerStateByte: params.CostPerStateByte,
 	}
 
 	// Check that the correct block context is used when creating EVM instance
@@ -1161,7 +1162,7 @@ func TestAPI_EIP2935_InvokesHistoryStorageContract(t *testing.T) {
 		timeout := time.Duration(time.Second)
 		gasCap := uint64(10000000)
 
-		result, err := DoCall(t.Context(), backend, txArgs, blockNrOrHash, stateOverrides, blockOverrides, timeout, gasCap, nil)
+		result, err := DoCall(t.Context(), backend, txArgs, blockNrOrHash, stateOverrides, blockOverrides, timeout, gasCap, nil, true)
 		require.NoError(t, err)
 		require.False(t, result.Failed())
 	}
@@ -2562,7 +2563,7 @@ func TestDoCall_SkipsPreArgsOfFrozenSenders(t *testing.T) {
 
 	_, err := DoCall(t.Context(), backend, test.args(gasPriceTestSender, gasPriceTestContract),
 		rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber),
-		nil, nil, time.Second, 10_000_000, []TransactionArgs{test.args(frozen, gasPriceTestContract)})
+		nil, nil, time.Second, 10_000_000, []TransactionArgs{test.args(frozen, gasPriceTestContract)}, true)
 	require.NoError(t, err)
 	require.False(t, charged)
 }
@@ -2573,7 +2574,7 @@ func TestCalls_RejectFrozenSenders(t *testing.T) {
 	block := rpc.BlockNumberOrHashWithNumber(1)
 	calls := map[string]func(*MockBackend) error{
 		"eth_call": func(b *MockBackend) error {
-			_, err := DoCall(t.Context(), b, args, block, nil, nil, time.Second, 10_000_000, nil)
+			_, err := DoCall(t.Context(), b, args, block, nil, nil, time.Second, 10_000_000, nil, true)
 			return err
 		},
 		"eth_createAccessList": func(b *MockBackend) error {
