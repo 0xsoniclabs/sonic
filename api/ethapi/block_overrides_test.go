@@ -31,6 +31,7 @@ import (
 	"github.com/0xsoniclabs/sonic/txtrace"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
@@ -477,8 +478,8 @@ func TestApplyNextBlockSystemCalls_NextBlockAfterPrague_StoresBaseBlockHash(t *t
 	blockCtx := &vm.BlockContext{
 		BlockNumber: big.NewInt(baseNumber + 1),
 		Random:      &common.Hash{}, // post-merge rules, needed for PUSH0
-		CanTransfer: evmcore.CanTransfer,
-		Transfer:    evmcore.Transfer,
+		CanTransfer: core.CanTransfer,
+		Transfer:    core.Transfer,
 	}
 
 	err := applyNextBlockSystemCalls(t.Context(), backend, stateDb, base, blockCtx)
@@ -570,8 +571,8 @@ func TestApplyNextBlockSystemCalls_StopsWhenTheContextEnds(t *testing.T) {
 	blockCtx := &vm.BlockContext{
 		BlockNumber: big.NewInt(baseNumber + 1),
 		Random:      &common.Hash{}, // post-merge rules, needed for PUSH0
-		CanTransfer: evmcore.CanTransfer,
-		Transfer:    evmcore.Transfer,
+		CanTransfer: core.CanTransfer,
+		Transfer:    core.Transfer,
 	}
 	// A history contract replaced by a loop reading storage:
 	// JUMPDEST, PUSH0, SLOAD, POP, PUSH0, JUMP. Without being stopped, it
