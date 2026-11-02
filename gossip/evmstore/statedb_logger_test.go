@@ -18,6 +18,7 @@ package evmstore
 
 import (
 	"fmt"
+	"math/big"
 	"testing"
 
 	carmen "github.com/0xsoniclabs/carmen/go/state"
@@ -25,6 +26,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -130,7 +133,7 @@ func TestLoggingStateDB_AddLog_HookIndexesMatchLogsOfRealStateDB(t *testing.T) {
 				for _, log := range logs {
 					receiptIndexes = append(receiptIndexes, log.Index)
 				}
-				wrapped.EndTransaction()
+				wrapped.EndTransaction(params.Rules{})
 			}
 
 			require.Equal(wantIndexes, hookIndexes, "block-level index seen by the hook")
@@ -217,4 +220,53 @@ func newInMemoryCarmenStateDB(t *testing.T) *CarmenStateDB {
 		require.NoError(t, carmenState.Close())
 	})
 	return CreateCarmenStateDb(carmen.CreateStateDBUsing(carmenState), nil)
+}
+
+func TestLoggingStateDB_SelfDestruct_ReportsTheBurnOnlyBeforeAmsterdam(t *testing.T) {
+	type balanceChange struct {
+		prev, new uint64
+		reason    tracing.BalanceChangeReason
+	}
+	contract := common.Address{1}
+	tests := map[string]struct {
+		rules params.Rules
+		want  []balanceChange
+	}{
+		"before Amsterdam": {
+			rules: params.Rules{},
+			want: []balanceChange{
+				{0, 12, tracing.BalanceChangeTransfer},
+				{12, 17, tracing.BalanceChangeTransfer},
+				{17, 0, tracing.BalanceDecreaseSelfdestructBurn},
+			},
+		},
+		"from Amsterdam on": {
+			rules: params.Rules{IsAmsterdam: true},
+			want: []balanceChange{
+				{0, 12, tracing.BalanceChangeTransfer},
+				{12, 17, tracing.BalanceChangeTransfer},
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []balanceChange
+			logger := &tracing.Hooks{
+				OnBalanceChange: func(_ common.Address, prev, new *big.Int, reason tracing.BalanceChangeReason) {
+					got = append(got, balanceChange{prev.Uint64(), new.Uint64(), reason})
+				},
+			}
+			state := WrapStateDbWithLogger(newInMemoryCarmenStateDB(t), logger)
+
+			state.BeginBlock(1)
+			state.CreateAccount(contract)
+			state.CreateContract(contract)
+			state.AddBalance(contract, uint256.NewInt(12), tracing.BalanceChangeTransfer)
+			state.SelfDestruct(contract)
+			state.AddBalance(contract, uint256.NewInt(5), tracing.BalanceChangeTransfer)
+			state.EndTransaction(test.rules)
+
+			require.Equal(t, test.want, got)
+		})
+	}
 }

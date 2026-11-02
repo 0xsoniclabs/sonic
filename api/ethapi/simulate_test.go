@@ -285,9 +285,9 @@ func TestSimulateV1_EndsTransactionAfterEachCall(t *testing.T) {
 	f := newSimulateV1Helper(t)
 	gomock.InOrder(
 		f.mockState.EXPECT().SetTxContext(gomock.Any(), 0, uint32(1)),
-		f.mockState.EXPECT().EndTransaction(),
+		f.mockState.EXPECT().EndTransaction(gomock.Any()),
 		f.mockState.EXPECT().SetTxContext(gomock.Any(), 1, uint32(2)),
-		f.mockState.EXPECT().EndTransaction(),
+		f.mockState.EXPECT().EndTransaction(gomock.Any()),
 	)
 	setExpectedStateCalls(f.mockState)
 	f.mockState.EXPECT().GetStateHash().Return(common.Hash{})

@@ -407,7 +407,7 @@ func (sim *simulator) processBlock(
 		if applyErr != nil {
 			return nil, nil, nil, nil, simTxValidationError(applyErr)
 		}
-		activeState.EndTransaction()
+		activeState.EndTransaction(evm.GetRules())
 		gasUsed += result.UsedGas
 
 		// Build the per-call result.
@@ -611,7 +611,7 @@ func (sim *simulator) applyStateOverrides(
 		}
 	}
 	// Calls must see the overrides as committed state of a preceding transaction.
-	state.EndTransaction()
+	state.EndTransaction(params.Rules{})
 	return nil
 }
 

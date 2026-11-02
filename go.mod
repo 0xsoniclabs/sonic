@@ -21,7 +21,7 @@ go 1.27.0
 tool go.uber.org/mock/mockgen
 
 require (
-	github.com/0xsoniclabs/carmen/go v0.0.0-20260925152836-62f625a466a9
+	github.com/0xsoniclabs/carmen/go v0.0.0-20261109121926-2f40b1b10da4
 	github.com/0xsoniclabs/tosca v0.0.0-20261216153526-dbd4f0e79e8f
 	github.com/Fantom-foundation/lachesis-base v0.0.0-20240116072301-a75735c4ef00
 	github.com/cespare/cp v1.1.1

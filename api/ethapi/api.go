@@ -1197,7 +1197,7 @@ func (diff *StateOverride) Apply(state state.StateDB) error {
 		}
 	}
 	// Calls must see the overrides as committed state of a preceding transaction.
-	state.EndTransaction()
+	state.EndTransaction(params.Rules{})
 	return nil
 }
 
@@ -1291,7 +1291,7 @@ func DoCall(
 		if _, err := freeze.ApplyMessage(evm, preMsg, gp, freezeChecker); err != nil {
 			log.Warn("failed to apply previous transaction", "index", i, "err", err)
 		}
-		state.EndTransaction()
+		state.EndTransaction(evm.GetRules())
 	}
 
 	// Execute the message.
@@ -3048,7 +3048,7 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		// Ensure any modifications are committed to the state
-		statedb.EndTransaction()
+		statedb.EndTransaction(vmenv.GetRules())
 	}
 	// The index points behind the last transaction: the state after all
 	// transactions of the block is requested.
