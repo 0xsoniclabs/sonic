@@ -17,6 +17,7 @@
 package freeze
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 
@@ -48,12 +49,35 @@ var frozenRevertData = func() []byte {
 	return append(crypto.Keccak256([]byte("Error(string)"))[:4], reason...)
 }()
 
+// errFrozenRevert is the exit error of the freeze's revert for tracers. It reads
+// as vm.ErrExecutionReverted and also matches ErrFrozenAccount, which contract
+// reverts cannot.
+var errFrozenRevert error = frozenRevertError{}
+
+type frozenRevertError struct{}
+
+func (frozenRevertError) Error() string {
+	return vm.ErrExecutionReverted.Error()
+}
+
+func (frozenRevertError) Is(target error) bool {
+	return target == vm.ErrExecutionReverted || target == ErrFrozenAccount
+}
+
+// IsFrozenRevert reports whether result is the freeze's revert. A contract
+// reverting with "account is frozen" matches too.
+func IsFrozenRevert(result *core.ExecutionResult) bool {
+	return result != nil &&
+		result.Err == vm.ErrExecutionReverted &&
+		bytes.Equal(result.ReturnData, frozenRevertData)
+}
+
 // ApplyMessage runs msg like core.ApplyMessage. If checker is enabled, a frozen
 // sender fails with ErrFrozenAccount, and a message moving frozen funds is fully
 // rolled back, EIP-7702 authorizations included, and reverts, keeping only its
 // nonce use and gas fee. That fee keeps the gas refund and pays no tip, so evm
-// must set SkipTipPaymentToCoinbase. Tracers see its outermost call revert with
-// "account is frozen".
+// must set SkipTipPaymentToCoinbase. Its result reverts with Error("account is
+// frozen"), see IsFrozenRevert.
 func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Checker) (*core.ExecutionResult, error) {
 	// before the upgrade, run msg exactly as go-ethereum does
 	if !checker.IsEnabled() {
@@ -71,26 +95,7 @@ func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Chec
 	defer func() { evm.StateDB, evm.Config.Tracer = db, tracer }()
 	state := Wrap(evm.StateDB, checker)
 	evm.StateDB = state
-	if tracer != nil && (tracer.OnExit != nil || tracer.OnExitV2 != nil) {
-		copied := *tracer
-		evm.Config.Tracer = &copied
-		if tracer.OnExit != nil {
-			copied.OnExit = func(depth int, output []byte, gasUsed uint64, err error, reverted bool) {
-				if depth == 0 && violatesFreeze(state, msg.From) {
-					output, err, reverted = slices.Clone(frozenRevertData), vm.VMErrorFromErr(vm.ErrExecutionReverted), true
-				}
-				tracer.OnExit(depth, output, gasUsed, err, reverted)
-			}
-		}
-		if tracer.OnExitV2 != nil {
-			copied.OnExitV2 = func(depth int, output []byte, gasLeft tracing.Gas, err error, reverted bool) {
-				if depth == 0 && violatesFreeze(state, msg.From) {
-					output, err, reverted = slices.Clone(frozenRevertData), vm.VMErrorFromErr(vm.ErrExecutionReverted), true
-				}
-				tracer.OnExitV2(depth, output, gasLeft, err, reverted)
-			}
-		}
-	}
+	evm.Config.Tracer = withFreezeRevert(tracer, state, msg.From)
 
 	snapshot := state.Snapshot()
 	nonce := state.GetNonce(msg.From)
@@ -118,6 +123,36 @@ func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Chec
 		Err:        vm.ErrExecutionReverted,
 		ReturnData: slices.Clone(frozenRevertData),
 	}, nil
+}
+
+// withFreezeRevert returns tracer with exit hooks that report the outermost call
+// of sender's message as reverted with Error("account is frozen") and
+// errFrozenRevert once state has recorded a frozen move. Other hooks still see
+// the effects ApplyMessage rolls back.
+func withFreezeRevert(tracer *tracing.Hooks, state *StateDB, sender common.Address) *tracing.Hooks {
+	if tracer == nil || (tracer.OnExit == nil && tracer.OnExitV2 == nil) {
+		return tracer
+	}
+	exit := func(depth int, output []byte, reverted bool, err error) ([]byte, bool, error) {
+		if depth == 0 && violatesFreeze(state, sender) {
+			return slices.Clone(frozenRevertData), true, vm.VMErrorFromErr(errFrozenRevert)
+		}
+		return output, reverted, err
+	}
+	hooks := *tracer
+	if tracer.OnExit != nil {
+		hooks.OnExit = func(depth int, output []byte, gasUsed uint64, err error, reverted bool) {
+			output, reverted, err = exit(depth, output, reverted, err)
+			tracer.OnExit(depth, output, gasUsed, err, reverted)
+		}
+	}
+	if tracer.OnExitV2 != nil {
+		hooks.OnExitV2 = func(depth int, output []byte, gasLeft tracing.Gas, err error, reverted bool) {
+			output, reverted, err = exit(depth, output, reverted, err)
+			tracer.OnExitV2(depth, output, gasLeft, err, reverted)
+		}
+	}
+	return &hooks
 }
 
 // violatesFreeze reports whether sender's transaction moved frozen funds,

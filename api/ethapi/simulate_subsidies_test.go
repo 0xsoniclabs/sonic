@@ -43,7 +43,7 @@ var (
 // newSubsidyTestSimulator returns a simulator on which gas subsidies are enabled.
 func newSubsidyTestSimulator() *simulator {
 	sim := newSimulator()
-	sim.upgrades.GasSubsidies = true
+	sim.rules.upgrades.GasSubsidies = true
 	return sim
 }
 
@@ -175,7 +175,7 @@ func TestIsCoveredBySubsidy_CallsThatAreNoSponsorshipRequestAreNotQueried(t *tes
 			vmMock := subsidies.NewMockVirtualMachine(ctrl)
 			stateMock := state.NewMockStateDB(ctrl)
 			sim := newSimulator()
-			sim.upgrades.GasSubsidies = test.subsidies
+			sim.rules.upgrades.GasSubsidies = test.subsidies
 
 			covered, err := sim.isCoveredBySubsidy(vmMock, stateMock, test.tx, test.from, big.NewInt(1e9))
 			require.NoError(t, err)
