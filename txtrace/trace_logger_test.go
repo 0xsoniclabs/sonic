@@ -181,7 +181,7 @@ func TestActionTrace_ProcessOutput_ReportsTheFreezeRevertAsError(t *testing.T) {
 		"no revert data":                 {err: vm.ErrExecutionReverted, want: "Reverted"},
 		"other reason":                   {output: revertWith("other reason"), err: vm.ErrExecutionReverted, want: "Reverted"},
 		"contract reverting like freeze": {output: revertWith("account is frozen"), err: vm.ErrExecutionReverted, want: "Reverted"},
-		"freeze revert":                  {output: revertWith("account is frozen"), err: freezeRevert, want: "account is frozen"},
+		"freeze revert":                  {err: freezeRevert, want: "account is frozen"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
