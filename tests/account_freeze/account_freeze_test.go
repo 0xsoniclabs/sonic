@@ -254,29 +254,31 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		initCodeHash := crypto.Keccak256(common.FromHex(payer.PayerMetaData.Bin))
 
 		cases := map[string]struct {
-			create func(*testing.T, *bind.TransactOpts) (common.Address, *types.Transaction, error)
+			create func(*testing.T, *bind.TransactOpts) (common.Address, *types.Transaction)
 		}{
-			"creation transaction": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction, error) {
+			"creation transaction": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction) {
 				address, tx, _, err := payer.DeployPayer(opts, client)
-				return address, tx, err
+				require.NoError(t, err)
+				return address, tx
 			}},
-			"CREATE": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction, error) {
+			"CREATE": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction) {
 				nonce, err := client.NonceAt(t.Context(), factoryAddr, nil)
 				require.NoError(t, err)
 				tx, err := factory.Create(opts)
-				return crypto.CreateAddress(factoryAddr, nonce), tx, err
+				require.NoError(t, err)
+				return crypto.CreateAddress(factoryAddr, nonce), tx
 			}},
-			"CREATE2": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction, error) {
+			"CREATE2": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction) {
 				tx, err := factory.Create2(opts, [32]byte{})
-				return crypto.CreateAddress2(factoryAddr, [32]byte{}, initCodeHash), tx, err
+				require.NoError(t, err)
+				return crypto.CreateAddress2(factoryAddr, [32]byte{}, initCodeHash), tx
 			}},
 		}
 		for name, c := range cases {
 			t.Run(name, func(t *testing.T) {
 				opts := unsentOpts(t, net, tests.MakeAccountWithBalance(t, net, oneS))
 				opts.Value = big.NewInt(1)
-				address, tx, err := c.create(t, opts)
-				require.NoError(t, err)
+				address, tx := c.create(t, opts)
 				freeze(t, net, reg, address, true)
 
 				receipt, err := net.Run(tx)
