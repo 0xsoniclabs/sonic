@@ -23,9 +23,12 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -156,5 +159,38 @@ func TestActionTrace_ProcessOutput_ReportsParityErrorNames(t *testing.T) {
 				require.Nil(t, trace.Result)
 			})
 		}
+	}
+}
+
+func TestActionTrace_ProcessOutput_ReportsTheFreezeRevertAsError(t *testing.T) {
+	revertWith := func(reason string) []byte {
+		stringType, err := abi.NewType("string", "", nil)
+		require.NoError(t, err)
+		data, err := abi.Arguments{{Type: stringType}}.Pack(reason)
+		require.NoError(t, err)
+		return append(crypto.Keccak256([]byte("Error(string)"))[:4], data...)
+	}
+	// freeze.ApplyMessage gives the outermost call of a message it reverts an
+	// error matching both vm.ErrExecutionReverted and freeze.ErrFrozenAccount
+	freezeRevert := vm.VMErrorFromErr(fmt.Errorf("%w: %w", vm.ErrExecutionReverted, freeze.ErrFrozenAccount))
+	tests := map[string]struct {
+		output []byte
+		err    error
+		want   string
+	}{
+		"no revert data":                 {err: vm.ErrExecutionReverted, want: "Reverted"},
+		"other reason":                   {output: revertWith("other reason"), err: vm.ErrExecutionReverted, want: "Reverted"},
+		"contract reverting like freeze": {output: revertWith("account is frozen"), err: vm.ErrExecutionReverted, want: "Reverted"},
+		"freeze revert":                  {err: freezeRevert, want: "account is frozen"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			trace := CreateActionTrace(common.Hash{}, *big.NewInt(1), common.Hash{}, 0, CALL)
+			trace.Result = &TraceActionResult{}
+
+			trace.processOutput(test.output, test.err, false)
+
+			require.Equal(t, test.want, trace.Error)
+		})
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	interState "github.com/0xsoniclabs/sonic/inter/state"
@@ -46,7 +47,6 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/0xsoniclabs/sonic/inter"
-	"github.com/0xsoniclabs/sonic/opera"
 )
 
 const (
@@ -231,8 +231,7 @@ type simulator struct {
 	state          interState.StateDB
 	base           *evmcore.EvmHeader
 	chainConfig    *params.ChainConfig
-	upgrades       opera.Upgrades
-	vmConfig       vm.Config
+	rules          executionRules
 	gp             *core.GasPool
 	traceTransfers bool
 	validate       bool
@@ -320,7 +319,7 @@ func (sim *simulator) processBlock(
 	blockContext := evmcore.NewEVMBlockContext(header, chain, nil)
 
 	precompiles := sim.activePrecompiles(sim.base)
-	statePrecompiles := maps.Clone(sim.vmConfig.StatePrecompiles)
+	statePrecompiles := maps.Clone(sim.rules.vmConfig.StatePrecompiles)
 
 	if err := sim.applyStateOverrides(block.StateOverrides, precompiles, statePrecompiles, sim.state); err != nil {
 		return nil, nil, nil, nil, err
@@ -332,7 +331,7 @@ func (sim *simulator) processBlock(
 		callResults = make([]simCallResult, len(block.Calls))
 		senders     = make(map[common.Hash]common.Address)
 		receipts    = make([]*types.Receipt, len(block.Calls))
-		vmConfig    = sim.vmConfig
+		vmConfig    = sim.rules.vmConfig
 	)
 	vmConfig.StatePrecompiles = statePrecompiles
 
@@ -343,6 +342,7 @@ func (sim *simulator) processBlock(
 	}
 	activeState := evmstore.WrapStateDbWithLogger(sim.state, tracer.Hooks())
 
+	freezeChecker := sim.rules.freezeChecker(sim.state)
 	evm := vm.NewEVM(blockContext, activeState, sim.chainConfig, vmConfig)
 	defer evm.Release()
 	if precompiles != nil {
@@ -400,7 +400,7 @@ func (sim *simulator) processBlock(
 			msg.SkipNonceCheck()
 		}
 
-		result, applyErr := applySimMessage(ctx, evm, msg, timeout, sim.gp)
+		result, applyErr := applySimMessage(ctx, evm, msg, timeout, sim.gp, freezeChecker)
 		if applyErr != nil {
 			return nil, nil, nil, nil, simTxValidationError(applyErr)
 		}
@@ -478,7 +478,7 @@ func (sim *simulator) isCoveredBySubsidy(
 	from common.Address,
 	baseFee *big.Int,
 ) (bool, error) {
-	if !sim.upgrades.GasSubsidies || from == (common.Address{}) {
+	if !sim.rules.upgrades.GasSubsidies || from == (common.Address{}) {
 		return false, nil
 	}
 	signer := types.LatestSignerForChainID(sim.chainConfig.ChainID)
@@ -492,7 +492,7 @@ func (sim *simulator) isCoveredBySubsidy(
 		return false, nil
 	}
 	snapshot := state.Snapshot()
-	sponsorship, err := subsidies.IsCovered(sim.upgrades, evm, simSenderSigner{Signer: signer, from: from}, request, baseFee)
+	sponsorship, err := subsidies.IsCovered(sim.rules.upgrades, evm, simSenderSigner{Signer: signer, from: from}, request, baseFee)
 	state.RevertToSnapshot(snapshot)
 	if err != nil {
 		return false, fmt.Errorf("failed to query subsidies registry: %w", err)
@@ -555,12 +555,12 @@ func repairSimLogs(calls []simCallResult, evmBlock *evmcore.EvmBlock) {
 
 // applySimMessage executes a message on the EVM, cancelling on context
 // expiry, and wraps timeout errors appropriately.
-func applySimMessage(ctx context.Context, evm *vm.EVM, msg *core.Message, timeout time.Duration, gp *core.GasPool) (*core.ExecutionResult, error) {
+func applySimMessage(ctx context.Context, evm *vm.EVM, msg *core.Message, timeout time.Duration, gp *core.GasPool, freezeChecker freeze.Checker) (*core.ExecutionResult, error) {
 	go func() {
 		<-ctx.Done()
 		evm.Cancel()
 	}()
-	result, err := core.ApplyMessage(evm, msg, gp)
+	result, err := freeze.ApplyMessage(evm, msg, gp, freezeChecker)
 	if evm.Cancelled() {
 		return nil, fmt.Errorf("execution aborted (timeout = %v)", timeout)
 	}

@@ -36,6 +36,7 @@ import (
 	bip39 "github.com/tyler-smith/go-bip39"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/gossip/gasprice"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
@@ -1247,10 +1248,11 @@ func DoCall(
 	if err != nil {
 		return nil, err
 	}
-	vmConfig, err := GetVmConfig(ctx, b, idx.Block(block.Number.Uint64()))
+	rules, err := getExecutionRules(ctx, b, idx.Block(block.Number.Uint64()))
 	if err != nil {
 		return nil, err
 	}
+	vmConfig, freezeChecker := rules.vmConfig, rules.freezeChecker(state)
 
 	evm, vmError, err := b.GetEVM(ctx, state, block.Header(), &vmConfig, blockCtx)
 	if err != nil {
@@ -1270,21 +1272,22 @@ func DoCall(
 	// Add sufficient gas to the pool.
 	gp := core.NewGasPool(math.MaxUint64)
 
-	// Apply previous transactions if required.
+	// Apply previous transactions if required. One failing, such as one of a
+	// frozen sender, is skipped.
 	for i, arg := range preArgs {
 		preMsg, err := arg.ToMessage(globalGasCap, baseFee, log.Root())
 		if err != nil {
 			log.Warn("failed to convert previous transaction to message", "index", i, "err", err)
 			continue
 		}
-		if _, err := core.ApplyMessage(evm, preMsg, gp); err != nil {
+		if _, err := freeze.ApplyMessage(evm, preMsg, gp, freezeChecker); err != nil {
 			log.Warn("failed to apply previous transaction", "index", i, "err", err)
 		}
 		state.EndTransaction()
 	}
 
 	// Execute the message.
-	result, err := core.ApplyMessage(evm, msg, gp)
+	result, err := freeze.ApplyMessage(evm, msg, gp, freezeChecker)
 	if err := vmError(); err != nil {
 		return nil, err
 	}
@@ -1364,7 +1367,11 @@ func DoEstimateGas(
 		hi  uint64
 		cap uint64
 	)
-	// Use zero address if sender unspecified.
+	// Use zero address if sender unspecified. Like an internal transaction, a
+	// message of the zero address is neither rejected nor reverted by the
+	// account freeze, so the estimate may succeed where a signed transaction
+	// would revert for moving frozen funds. Contracts querying the freeze
+	// registry still see frozen accounts.
 	if args.From == nil {
 		args.From = new(common.Address)
 	}
@@ -1830,10 +1837,11 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	if args.AccessList != nil {
 		prevTracer = logger.NewAccessListTracer(*args.AccessList, addressesToExclude)
 	}
-	vmConfig, err := GetVmConfig(ctx, b, idx.Block(block.Number.Uint64()))
+	rules, err := getExecutionRules(ctx, b, idx.Block(block.Number.Uint64()))
 	if err != nil {
 		return nil, 0, nil, err
 	}
+	vmConfig := rules.vmConfig
 	vmConfig.NoBaseFee = true
 	for {
 		// Retrieve the current access list to expand
@@ -1872,7 +1880,7 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 			return nil, 0, nil, err
 		}
 		stopCancel := context.AfterFunc(ctx, vmenv.Cancel)
-		res, err := core.ApplyMessage(vmenv, msg, core.NewGasPool(msg.GasLimit))
+		res, err := freeze.ApplyMessage(vmenv, msg, core.NewGasPool(msg.GasLimit), rules.freezeChecker(statedb))
 		stopCancel()
 		vmenv.Release()
 		statedb.Release()
@@ -1884,6 +1892,11 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 				args.from(), uint64(*args.Nonce), err)
 		}
 		if tracer.Equal(prevTracer) {
+			// the freeze's revert carries its reason, as in eth_call; other
+			// reverts keep "execution reverted"
+			if freeze.IsFrozenRevert(res) {
+				return accessList, res.UsedGas, newRevertError(res), nil
+			}
 			return accessList, res.UsedGas, res.Err, nil
 		}
 		prevTracer = tracer
@@ -1932,7 +1945,7 @@ func (s *PublicBlockChainAPI) SimulateV1(ctx context.Context, opts simOpts, bloc
 	}
 
 	chainConfig := s.b.ChainConfig(idx.Block(base.Number.Uint64()))
-	rules, err := getNetworkRules(ctx, s.b, idx.Block(base.Number.Uint64()))
+	rules, err := getExecutionRules(ctx, s.b, idx.Block(base.Number.Uint64()))
 	if err != nil {
 		return nil, err
 	}
@@ -1942,8 +1955,7 @@ func (s *PublicBlockChainAPI) SimulateV1(ctx context.Context, opts simOpts, bloc
 		state:          state,
 		base:           base.Header(),
 		chainConfig:    chainConfig,
-		upgrades:       rules.Upgrades,
-		vmConfig:       opera.GetVmConfig(*rules),
+		rules:          rules,
 		gp:             core.NewGasPool(gasCap),
 		traceTransfers: opts.TraceTransfers,
 		validate:       opts.Validation,
@@ -2743,10 +2755,11 @@ func (api *PublicDebugAPI) traceTx(
 		}
 	}
 
-	evmconfig, err := GetVmConfig(ctx, api.b, idx.Block(blockHeader.Number.Uint64()))
+	rules, err := getExecutionRules(ctx, api.b, idx.Block(blockHeader.Number.Uint64()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get vm config: %w", err)
 	}
+	evmconfig := rules.vmConfig
 	evmconfig.Tracer = tracer.Hooks
 	evmconfig.NoBaseFee = true
 
@@ -2789,6 +2802,7 @@ func (api *PublicDebugAPI) traceTx(
 		tx,
 		&usedGas,
 		vmenv,
+		rules.freezeChecker(statedb),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("tracing failed: %w", err)
@@ -2841,22 +2855,25 @@ func (api *PublicDebugAPI) TraceBlockByHash(ctx context.Context, hash common.Has
 
 // applyPreBlockSystemCalls executes the system calls which have to be applied on
 // top of the parent state before any transaction of the given block can be executed.
-func applyPreBlockSystemCalls(ctx context.Context, b Backend, block *evmcore.EvmBlock, statedb state.StateDB) (*vm.EVM, error) {
-	cfg, err := GetVmConfig(ctx, b, idx.Block(block.NumberU64()))
+// It returns the EVM that ran them and the execution rules of the block, to
+// run the block's transactions with.
+func applyPreBlockSystemCalls(ctx context.Context, b Backend, block *evmcore.EvmBlock, statedb state.StateDB) (*vm.EVM, executionRules, error) {
+	rules, err := getExecutionRules(ctx, b, idx.Block(block.NumberU64()))
 	if err != nil {
-		return nil, fmt.Errorf("failed to get vm config: %w", err)
+		return nil, executionRules{}, fmt.Errorf("failed to get vm config: %w", err)
 	}
+	cfg := rules.vmConfig
 	cfg.NoBaseFee = true
 	vmenv, _, err := b.GetEVM(ctx, statedb, block.Header(), &cfg, nil)
 	if err != nil {
-		return nil, err
+		return nil, executionRules{}, err
 	}
 
 	// execute EIP-2935 HistoryStorage contract.
 	if vmenv.ChainConfig().IsPrague(block.Number, uint64(block.Time.Unix())) {
 		evmcore.ProcessParentBlockHash(block.ParentHash, vmenv, statedb)
 	}
-	return vmenv, nil
+	return vmenv, rules, nil
 }
 
 // traceBlock configures a new tracer according to the provided configuration, and
@@ -2872,7 +2889,7 @@ func (api *PublicDebugAPI) traceBlock(ctx context.Context, block *evmcore.EvmBlo
 	}
 	defer statedb.Release()
 
-	vmenv, err := applyPreBlockSystemCalls(ctx, api.b, block, statedb)
+	vmenv, _, err := applyPreBlockSystemCalls(ctx, api.b, block, statedb)
 	if err != nil {
 		return nil, err
 	}
@@ -2935,11 +2952,12 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 		}
 	}()
 
-	vmenv, err := applyPreBlockSystemCalls(ctx, b, block, statedb)
+	vmenv, rules, err := applyPreBlockSystemCalls(ctx, b, block, statedb)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer vmenv.Release()
+	freezeChecker := rules.freezeChecker(statedb)
 
 	if txIndex == 0 && len(block.Transactions) == 0 {
 		return nil, statedb, nil
@@ -2968,7 +2986,7 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 		}
 
 		statedb.SetTxContext(tx.Hash(), idx, uint32(idx+1))
-		if _, err := core.ApplyMessage(vmenv, msg, core.NewGasPool(tx.Gas())); err != nil {
+		if _, err := freeze.ApplyMessage(vmenv, msg, core.NewGasPool(tx.Gas()), freezeChecker); err != nil {
 			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		// Ensure any modifications are committed to the state

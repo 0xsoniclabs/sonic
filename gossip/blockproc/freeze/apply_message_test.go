@@ -95,6 +95,17 @@ func revertCode(to common.Address) []byte {
 	return append(callCode(to), 0x60, 0x00, 0x60, 0x00, 0xfd)
 }
 
+// revertWithCode reverts with data, which must be shorter than 256 bytes.
+func revertWithCode(data []byte) []byte {
+	var code []byte
+	for offset := 0; offset < len(data); offset += 32 {
+		word := make([]byte, 32)
+		copy(word, data[offset:])
+		code = append(append(append(code, 0x7f), word...), 0x60, byte(offset), 0x52) // PUSH32 word PUSH1 offset MSTORE
+	}
+	return append(code, 0x60, byte(len(data)), 0x60, 0x00, 0xfd) // PUSH1 len PUSH1 0 REVERT
+}
+
 // callCode calls `to` with 1 wei with all gas and ignores whether the call
 // succeeded.
 func callCode(to common.Address) []byte {
@@ -136,22 +147,29 @@ func TestApplyMessage_RejectsFrozenSenders(t *testing.T) {
 	}
 }
 
-func TestApplyMessage_RestoresTheStateDBOfTheEVM(t *testing.T) {
+func TestApplyMessage_RestoresTheStateDBAndTracerOfTheEVM(t *testing.T) {
 	payer := common.Address{0x2}
 	tests := map[string]struct {
 		accountFreeze          bool
 		to                     common.Address
 		nonce                  uint64
+		withoutOnExit          bool
 		expectErr, expectVMErr error
 	}{
-		"disabled":           {accountFreeze: false, to: payer},
-		"enabled non-frozen": {accountFreeze: true, to: common.Address{0x3}},
-		"enabled frozen":     {accountFreeze: true, to: payer, expectVMErr: vm.ErrExecutionReverted},
-		"invalid message":    {accountFreeze: true, to: payer, nonce: 1, expectErr: core.ErrNonceTooHigh},
+		"disabled":                      {accountFreeze: false, to: payer},
+		"enabled non-frozen":            {accountFreeze: true, to: common.Address{0x3}},
+		"enabled frozen":                {accountFreeze: true, to: payer, expectVMErr: vm.ErrExecutionReverted},
+		"enabled frozen without OnExit": {accountFreeze: true, to: payer, withoutOnExit: true, expectVMErr: vm.ErrExecutionReverted},
+		"invalid message":               {accountFreeze: true, to: payer, nonce: 1, expectErr: core.ErrNonceTooHigh},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			evm, statedb := newEVMWithFrozenAccounts(t)
+			hooks := &tracing.Hooks{OnExit: func(int, []byte, uint64, error, bool) {}}
+			if test.withoutOnExit {
+				hooks.OnExit = nil
+			}
+			evm.Config.Tracer = hooks
 			statedb.AddBalance(payer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
 			statedb.SetCode(payer, payCode(frozenAccount), tracing.CodeChangeUnspecified)
 
@@ -165,6 +183,7 @@ func TestApplyMessage_RestoresTheStateDBOfTheEVM(t *testing.T) {
 				require.ErrorIs(t, result.Err, test.expectVMErr)
 			}
 			require.Same(t, statedb, evm.StateDB)
+			require.Same(t, hooks, evm.Config.Tracer)
 		})
 	}
 }
@@ -221,7 +240,8 @@ func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
 			before, balance := balances(), statedb.GetBalance(sender).Uint64()
 
 			result := apply(t, evm, sender, test.to, test.value, true)
-			require.ErrorIs(t, result.Err, vm.ErrExecutionReverted)
+			require.Equal(t, vm.ErrExecutionReverted, result.Err, "ExecutionResult.Revert needs the plain error")
+			require.True(t, IsFrozenRevert(result))
 			revertReason, err := abi.UnpackRevert(result.ReturnData)
 			require.NoError(t, err)
 			require.Equal(t, "account is frozen", revertReason)
@@ -233,6 +253,104 @@ func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
 			require.Equal(t, test.expectReason, reason)
 			require.Equal(t, balance-result.UsedGas*gasPrice, statedb.GetBalance(sender).Uint64())
 			require.Equal(t, []uint64{executed.UsedGas, executed.MaxUsedGas}, []uint64{result.UsedGas, result.MaxUsedGas})
+		})
+	}
+}
+
+func TestApplyMessage_ReportsTheFreezeRevertToTracers(t *testing.T) {
+	type exit struct {
+		depth    int
+		reason   string
+		err      error
+		reverted bool
+	}
+	var exits []exit
+	record := func(depth int, output []byte, err error, reverted bool) {
+		reason, _ := abi.UnpackRevert(output)
+		exits = append(exits, exit{depth, reason, err, reverted})
+		clear(output)
+	}
+	tests := map[string]*tracing.Hooks{
+		"OnExit": {OnExit: func(depth int, output []byte, _ uint64, err error, reverted bool) {
+			record(depth, output, err, reverted)
+		}},
+		"OnExitV2": {OnExitV2: func(depth int, output []byte, _ tracing.Gas, err error, reverted bool) {
+			record(depth, output, err, reverted)
+		}},
+	}
+	for name, hooks := range tests {
+		t.Run(name, func(t *testing.T) {
+			exits = nil
+			payer := common.Address{0x2}
+			evm, statedb := newEVMWithFrozenAccounts(t)
+			statedb.AddBalance(payer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+			statedb.SetCode(payer, payCode(frozenAccount), tracing.CodeChangeUnspecified)
+			evm.Config.Tracer = hooks
+
+			result := apply(t, evm, sender, &payer, 0, true)
+			require.Equal(t, []exit{
+				{depth: 1},
+				{depth: 0, reason: "account is frozen", err: vm.VMErrorFromErr(errFrozenRevert), reverted: true},
+			}, exits)
+			require.ErrorIs(t, exits[1].err, ErrFrozenAccount)
+			require.ErrorIs(t, exits[1].err, vm.ErrExecutionReverted)
+			require.EqualError(t, exits[1].err, vm.ErrExecutionReverted.Error())
+			reason, err := abi.UnpackRevert(result.ReturnData)
+			require.NoError(t, err)
+			require.Equal(t, "account is frozen", reason)
+		})
+	}
+}
+
+func TestApplyMessage_ReportsAContractRevertingLikeTheFreezeAsAPlainRevert(t *testing.T) {
+	target := common.Address{0x2}
+	evm, statedb := newEVMWithFrozenAccounts(t)
+	statedb.SetCode(target, revertWithCode(frozenRevertData), tracing.CodeChangeUnspecified)
+	var exitErr error
+	evm.Config.Tracer = &tracing.Hooks{OnExit: func(depth int, _ []byte, _ uint64, err error, _ bool) {
+		if depth == 0 {
+			exitErr = err
+		}
+	}}
+
+	result := apply(t, evm, sender, &target, 0, true)
+	require.ErrorIs(t, exitErr, vm.ErrExecutionReverted)
+	require.NotErrorIs(t, exitErr, ErrFrozenAccount)
+	require.True(t, IsFrozenRevert(result), "the revert data of the contract equals that of the freeze")
+}
+
+func TestWithFreezeRevert_KeepsTracersWithoutExitHooks(t *testing.T) {
+	state := Wrap(nil, nil)
+	require.Nil(t, withFreezeRevert(nil, state, sender))
+	hooks := &tracing.Hooks{OnEnter: func(int, byte, common.Address, common.Address, []byte, uint64, *big.Int) {}}
+	require.Same(t, hooks, withFreezeRevert(hooks, state, sender))
+}
+
+func TestErrFrozenRevert_ReadsAsARevertOfTheFreeze(t *testing.T) {
+	require.ErrorIs(t, errFrozenRevert, vm.ErrExecutionReverted)
+	require.ErrorIs(t, errFrozenRevert, ErrFrozenAccount)
+	require.NotErrorIs(t, errFrozenRevert, vm.ErrOutOfGas)
+	require.EqualError(t, errFrozenRevert, vm.ErrExecutionReverted.Error())
+	require.NotErrorIs(t, vm.ErrExecutionReverted, ErrFrozenAccount)
+}
+
+func TestIsFrozenRevert_RecognizesTheResultOfTheFreeze(t *testing.T) {
+	otherReason := slices.Clone(frozenRevertData)
+	otherReason[len(otherReason)-1] ^= 1
+	tests := map[string]struct {
+		result *core.ExecutionResult
+		want   bool
+	}{
+		"no result":      {result: nil},
+		"success":        {result: &core.ExecutionResult{ReturnData: frozenRevertData}},
+		"other error":    {result: &core.ExecutionResult{Err: vm.ErrOutOfGas, ReturnData: frozenRevertData}},
+		"other reason":   {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted, ReturnData: otherReason}},
+		"no revert data": {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted}},
+		"freeze revert":  {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted, ReturnData: slices.Clone(frozenRevertData)}, want: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.want, IsFrozenRevert(test.result))
 		})
 	}
 }
@@ -260,9 +378,16 @@ func TestApplyMessage_IgnoresMovesThatDoNotViolateTheFreeze(t *testing.T) {
 			statedb.AddBalance(outer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
 			statedb.SetCode(outer, payCode(inner), tracing.CodeChangeUnspecified)
 			statedb.SetCode(inner, revertCode(frozenAccount), tracing.CodeChangeUnspecified)
+			var outermostReverted bool
+			evm.Config.Tracer = &tracing.Hooks{OnExit: func(depth int, _ []byte, _ uint64, _ error, reverted bool) {
+				if depth == 0 {
+					outermostReverted = reverted
+				}
+			}}
 
 			result := apply(t, evm, test.from, &test.to, 0, !test.disabled)
 			require.Equal(t, test.expectFailed, result.Err != nil)
+			require.Equal(t, test.expectFailed, outermostReverted)
 			require.Equal(t, test.expectMoved, !statedb.GetBalance(frozenAccount).IsZero())
 		})
 	}

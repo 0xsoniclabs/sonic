@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -297,7 +298,11 @@ func (tr *TraceStructLogger) OnTxEnd(receipt *types.Receipt, err error) {
 	}
 }
 
-// Handle output data and error
+// processOutput records the output and the error of the action. Errors get
+// their Parity names, such as "Reverted", except that the error of a message
+// reverted by the account freeze, which freeze.ApplyMessage gives its outermost
+// call, is "account is frozen". A contract reverting with the reason "account
+// is frozen" keeps "Reverted".
 func (trace *ActionTrace) processOutput(output []byte, err error, rootTrace bool) {
 	output = common.CopyBytes(output)
 	if err == nil {
@@ -320,6 +325,10 @@ func (trace *ActionTrace) processOutput(output []byte, err error, rootTrace bool
 	trace.Error = err.Error()
 	if trace.TraceType == CREATE {
 		trace.Action.To = nil
+	}
+	if errors.Is(err, freeze.ErrFrozenAccount) {
+		trace.Error = freeze.ErrFrozenAccount.Error()
+		return
 	}
 	if traceError, ok := toParityError(err.Error()); ok {
 		trace.Error = traceError
