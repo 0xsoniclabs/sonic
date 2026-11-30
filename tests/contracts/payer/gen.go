@@ -17,4 +17,5 @@
 package payer
 
 //go:generate solc --bin payer.sol --abi payer.sol -o build --overwrite
-//go:generate abigen --bin=build/Payer.bin --abi=build/Payer.abi --pkg=payer --out=payer.go
+//go:generate abigen --bin=build/Payer.bin --abi=build/Payer.abi --pkg=payer --type=Payer --out=payer.go
+//go:generate abigen --bin=build/PayerFactory.bin --abi=build/PayerFactory.abi --pkg=payer --type=PayerFactory --out=payer_factory.go

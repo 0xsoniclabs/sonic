@@ -132,7 +132,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 	})
 
-	t.Run("native S sent to frozen account fails", func(t *testing.T) {
+	t.Run("native S sent to a frozen account fails", func(t *testing.T) {
 		sender := tests.MakeAccountWithBalance(t, net, oneS)
 		before := balanceOf(t, client, frozen.Address())
 
@@ -179,7 +179,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, uint64(1), nonce, "only the transaction's nonce is used")
 	})
 
-	t.Run("contract paying frozen account fails", func(t *testing.T) {
+	t.Run("contract paying a frozen account fails", func(t *testing.T) {
 		cases := map[string]struct {
 			pay func(*payer.Payer, *bind.TransactOpts, common.Address, *big.Int) (*types.Transaction, error)
 		}{
@@ -196,13 +196,14 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 				receipt, err := net.Run(tx)
 				require.NoError(t, err)
 				require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+				require.Empty(t, receipt.Logs)
 
 				require.Equal(t, before, balanceOf(t, client, frozen.Address()))
 			})
 		}
 	})
 
-	t.Run("contract paying zero to frozen account succeeds", func(t *testing.T) {
+	t.Run("contract paying zero to a frozen account succeeds", func(t *testing.T) {
 		contract, _, err := tests.DeployContract(net, payer.DeployPayer)
 		require.NoError(t, err)
 
@@ -213,7 +214,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
 	})
 
-	t.Run("payment undone by a reverted call does not count", func(t *testing.T) {
+	t.Run("payment undone by a reverted call does not fail the transaction", func(t *testing.T) {
 		contract, address := deployFundedPayer(t, net, 10)
 		// The token has no receive function, so a call paying it reverts
 		// after the payment.
@@ -229,7 +230,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, int64(10), balanceOf(t, client, address).Int64())
 	})
 
-	t.Run("selfdestruct cannot pay frozen account", func(t *testing.T) {
+	t.Run("selfdestruct cannot pay a frozen account", func(t *testing.T) {
 		factory, receipt, err := tests.DeployContract(net, selfdestruct.DeploySelfDestructFactory)
 		require.NoError(t, err)
 		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
@@ -246,7 +247,51 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, before, balanceOf(t, client, frozen.Address()))
 	})
 
-	t.Run("contract creation paying frozen account fails", func(t *testing.T) {
+	t.Run("contract creation cannot pay a frozen address", func(t *testing.T) {
+		factory, receipt, err := tests.DeployContract(net, payer.DeployPayerFactory)
+		require.NoError(t, err)
+		factoryAddr := receipt.ContractAddress
+		initCodeHash := crypto.Keccak256(common.FromHex(payer.PayerMetaData.Bin))
+
+		cases := map[string]struct {
+			create func(*testing.T, *bind.TransactOpts) (common.Address, *types.Transaction, error)
+		}{
+			"creation transaction": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction, error) {
+				address, tx, _, err := payer.DeployPayer(opts, client)
+				return address, tx, err
+			}},
+			"CREATE": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction, error) {
+				nonce, err := client.NonceAt(t.Context(), factoryAddr, nil)
+				require.NoError(t, err)
+				tx, err := factory.Create(opts)
+				return crypto.CreateAddress(factoryAddr, nonce), tx, err
+			}},
+			"CREATE2": {create: func(t *testing.T, opts *bind.TransactOpts) (common.Address, *types.Transaction, error) {
+				tx, err := factory.Create2(opts, [32]byte{})
+				return crypto.CreateAddress2(factoryAddr, [32]byte{}, initCodeHash), tx, err
+			}},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				opts := unsentOpts(t, net, tests.MakeAccountWithBalance(t, net, oneS))
+				opts.Value = big.NewInt(1)
+				address, tx, err := c.create(t, opts)
+				require.NoError(t, err)
+				freeze(t, net, reg, address, true)
+
+				receipt, err := net.Run(tx)
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+
+				code, err := client.CodeAt(t.Context(), address, nil)
+				require.NoError(t, err)
+				require.Empty(t, code)
+				require.Zero(t, balanceOf(t, client, address).Sign())
+			})
+		}
+	})
+
+	t.Run("selfdestruct in a constructor cannot pay a frozen account", func(t *testing.T) {
 		before := balanceOf(t, client, frozen.Address())
 
 		_, receipt, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *selfdestruct.SelfDestruct, error) {
@@ -319,7 +364,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, before, balanceOf(t, client, account.Address()))
 	})
 
-	t.Run("tokens cannot move to frozen account", func(t *testing.T) {
+	t.Run("tokens cannot move to a frozen account", func(t *testing.T) {
 		sponsor := net.GetSessionSponsor().Address()
 		token, _ := deployToken(t, net)
 		nft, _, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *erc721.Erc721, error) {
@@ -359,14 +404,10 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		}
 	})
 
-	t.Run("old allowance cannot move tokens out of frozen account", func(t *testing.T) {
+	t.Run("old allowance cannot move tokens out of a frozen account", func(t *testing.T) {
 		holder := tests.MakeAccountWithBalance(t, net, oneS)
 		spender := tests.MakeAccountWithBalance(t, net, oneS)
 		token, tokenAddr := deployToken(t, net)
-		tokenABI, err := erc20.Erc20MetaData.GetAbi()
-		require.NoError(t, err)
-		input, err := tokenABI.Pack("transferFrom", holder.Address(), spender.Address(), big.NewInt(10))
-		require.NoError(t, err)
 		// Before the freeze the holder receives tokens and grants allowances,
 		// to the spender and to a router contract.
 		receipt, err := net.Apply(func(opts *bind.TransactOpts) (*types.Transaction, error) {
@@ -393,6 +434,10 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 
 		// A router moving the tokens fails as well.
+		tokenABI, err := erc20.Erc20MetaData.GetAbi()
+		require.NoError(t, err)
+		input, err := tokenABI.Pack("transferFrom", holder.Address(), spender.Address(), big.NewInt(10))
+		require.NoError(t, err)
 		tx, err = router.Forward(unsentOpts(t, net, spender), tokenAddr, input)
 		require.NoError(t, err)
 		receipt, err = net.Run(tx)
@@ -868,16 +913,13 @@ func deployToken(t *testing.T, net *tests.IntegrationTestNet) (*erc20.Erc20, com
 // deployFundedPayer deploys a Payer holding amount wei of native S.
 func deployFundedPayer(t *testing.T, net *tests.IntegrationTestNet, amount int64) (*payer.Payer, common.Address) {
 	t.Helper()
-	contract, receipt, err := tests.DeployContract(net, payer.DeployPayer)
-	require.NoError(t, err)
-	address := receipt.ContractAddress
-	receipt, err = net.Apply(func(opts *bind.TransactOpts) (*types.Transaction, error) {
+	contract, receipt, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *payer.Payer, error) {
 		opts.Value = big.NewInt(amount)
-		return contract.Receive(opts)
+		return payer.DeployPayer(opts, backend)
 	})
 	require.NoError(t, err)
 	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
-	return contract, address
+	return contract, receipt.ContractAddress
 }
 
 // poolContentFrom returns the pending and queued pool transactions of account.
