@@ -53,6 +53,7 @@ func newEVMWithFrozenAccounts(t *testing.T, frozen ...common.Address) (*vm.EVM, 
 		statedb.SetState(registry.GetAddress(), registry.GetFrozenSlot(account), common.Hash{31: 1})
 	}
 	statedb.AddBalance(sender, uint256.NewInt(gasLimit*gasPrice+10), tracing.BalanceChangeUnspecified)
+	statedb.Finalise(params.Rules{})
 	evm := vm.NewEVM(vm.BlockContext{
 		CanTransfer: core.CanTransfer,
 		Transfer:    core.Transfer,

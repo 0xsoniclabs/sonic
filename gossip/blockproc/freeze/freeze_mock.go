@@ -106,16 +106,17 @@ func (m *MockStateReader) EXPECT() *MockStateReaderMockRecorder {
 	return m.recorder
 }
 
-// GetState mocks base method.
-func (m *MockStateReader) GetState(arg0 common.Address, arg1 common.Hash) common.Hash {
+// GetStateAndCommittedState mocks base method.
+func (m *MockStateReader) GetStateAndCommittedState(arg0 common.Address, arg1 common.Hash) (common.Hash, common.Hash) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetState", arg0, arg1)
+	ret := m.ctrl.Call(m, "GetStateAndCommittedState", arg0, arg1)
 	ret0, _ := ret[0].(common.Hash)
-	return ret0
+	ret1, _ := ret[1].(common.Hash)
+	return ret0, ret1
 }
 
-// GetState indicates an expected call of GetState.
-func (mr *MockStateReaderMockRecorder) GetState(arg0, arg1 any) *gomock.Call {
+// GetStateAndCommittedState indicates an expected call of GetStateAndCommittedState.
+func (mr *MockStateReaderMockRecorder) GetStateAndCommittedState(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetState", reflect.TypeOf((*MockStateReader)(nil).GetState), arg0, arg1)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetStateAndCommittedState", reflect.TypeOf((*MockStateReader)(nil).GetStateAndCommittedState), arg0, arg1)
 }

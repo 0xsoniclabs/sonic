@@ -120,8 +120,8 @@ func (t testTxPoolStateDb) GetCodeHash(addr common.Address) common.Hash {
 	return hash
 }
 
-func (t testTxPoolStateDb) GetState(addr common.Address, key common.Hash) common.Hash {
-	return t.storage[addr][key]
+func (t testTxPoolStateDb) GetStateAndCommittedState(addr common.Address, key common.Hash) (common.Hash, common.Hash) {
+	return t.storage[addr][key], t.storage[addr][key]
 }
 
 func (t testTxPoolStateDb) GetCode(addr common.Address) []byte {
