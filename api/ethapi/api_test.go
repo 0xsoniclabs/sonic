@@ -218,6 +218,85 @@ func TestAPI_GetProof_RejectsInvalidKeys(t *testing.T) {
 	}
 }
 
+func TestAPI_GetStorageAt_RejectsInvalidKeys(t *testing.T) {
+	tests := map[string]struct {
+		key     string
+		wantMsg string
+	}{
+		"block tag as key": {
+			key:     "latest",
+			wantMsg: `invalid hex in storage key: "latest"`,
+		},
+		"invalid hex": {
+			key:     "0xzz",
+			wantMsg: `invalid hex in storage key: "0xzz"`,
+		},
+		"non-hex string": {
+			key:     "string",
+			wantMsg: `invalid hex in storage key: "string"`,
+		},
+		"too long": {
+			key:     "0x" + strings.Repeat("00", common.HashLength+1),
+			wantMsg: "storage key too long",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			// No expectations on the backend: the request must be rejected
+			// before any state is accessed.
+			mockBackend := NewMockBackend(ctrl)
+			api := NewPublicBlockChainAPI(mockBackend)
+
+			_, err := api.GetStorageAt(context.Background(), common.Address{1}, test.key, nil)
+			require.ErrorContains(t, err, test.wantMsg)
+			var rpcErr rpc.Error
+			require.ErrorAs(t, err, &rpcErr)
+			require.Equal(t, errCodeInvalidParams, rpcErr.ErrorCode())
+		})
+	}
+}
+
+func TestAPI_GetStorageAt_AcceptsValidKeys(t *testing.T) {
+	tests := map[string]struct {
+		key  string
+		want common.Hash
+	}{
+		"short key": {
+			key:  "0x0",
+			want: common.Hash{},
+		},
+		"odd length without prefix": {
+			key:  "1",
+			want: common.BigToHash(big.NewInt(1)),
+		},
+		"full length key": {
+			key:  "0x" + strings.Repeat("ab", common.HashLength),
+			want: common.HexToHash(strings.Repeat("ab", common.HashLength)),
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockBackend := NewMockBackend(ctrl)
+			mockState := state.NewMockStateDB(ctrl)
+			addr := common.Address{1}
+			latest := rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber)
+
+			mockBackend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), latest).Return(mockState, nil, nil)
+			mockState.EXPECT().GetState(addr, test.want).Return(common.Hash{2})
+			mockState.EXPECT().Error().Return(nil)
+			mockState.EXPECT().Release()
+
+			api := NewPublicBlockChainAPI(mockBackend)
+			got, err := api.GetStorageAt(context.Background(), addr, test.key, nil)
+			require.NoError(t, err)
+			require.Equal(t, common.Hash{2}.Bytes(), []byte(got))
+		})
+	}
+}
+
 func TestDecodeStorageKey(t *testing.T) {
 	full := "0x" + strings.Repeat("ab", common.HashLength)
 	valid := map[string]struct {
