@@ -1945,7 +1945,7 @@ func (s *PublicBlockChainAPI) SimulateV1(ctx context.Context, opts simOpts, bloc
 	}
 
 	chainConfig := s.b.ChainConfig(idx.Block(base.Number.Uint64()))
-	rules, err := getNetworkRules(ctx, s.b, idx.Block(base.Number.Uint64()))
+	rules, err := getExecutionRules(ctx, s.b, idx.Block(base.Number.Uint64()))
 	if err != nil {
 		return nil, err
 	}
@@ -1955,8 +1955,7 @@ func (s *PublicBlockChainAPI) SimulateV1(ctx context.Context, opts simOpts, bloc
 		state:          state,
 		base:           base.Header(),
 		chainConfig:    chainConfig,
-		upgrades:       rules.Upgrades,
-		vmConfig:       opera.GetVmConfig(*rules),
+		rules:          rules,
 		gp:             core.NewGasPool(gasCap),
 		traceTransfers: opts.TraceTransfers,
 		validate:       opts.Validation,

@@ -134,8 +134,8 @@ func GetVmConfig(
 // Calls with block overrides, and all blocks of eth_simulateV1, keep the rules
 // of their base block, also if the next block starts a new epoch.
 type executionRules struct {
-	vmConfig      vm.Config
-	accountFreeze bool // the AccountFreeze upgrade is enabled
+	vmConfig vm.Config
+	upgrades opera.Upgrades
 }
 
 // getExecutionRules resolves the execution rules for a block height based on
@@ -150,8 +150,8 @@ func getExecutionRules(
 		return executionRules{}, err
 	}
 	return executionRules{
-		vmConfig:      opera.GetVmConfig(*rules),
-		accountFreeze: rules.Upgrades.AccountFreeze,
+		vmConfig: opera.GetVmConfig(*rules),
+		upgrades: rules.Upgrades,
 	}, nil
 }
 
@@ -159,7 +159,7 @@ func getExecutionRules(
 // on state. It reads the freeze registry from state, so a state override of
 // the registry changes the freeze status in a call.
 func (r executionRules) freezeChecker(state freeze.StateReader) freeze.Checker {
-	return freeze.NewRegistryChecker(r.accountFreeze, state)
+	return freeze.NewRegistryChecker(r.upgrades.AccountFreeze, state)
 }
 
 // getNetworkRules resolves the network rules for a block height, failing if the

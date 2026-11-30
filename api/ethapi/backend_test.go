@@ -84,7 +84,7 @@ func TestGetExecutionRules_RetrievesVmConfigAndAccountFreezeFromRules(t *testing
 
 			got, err := getExecutionRules(t.Context(), backend, 12)
 			require.NoError(t, err)
-			require.Equal(t, accountFreeze, got.accountFreeze)
+			require.Equal(t, rules.Upgrades, got.upgrades)
 			require.Equal(t, fmt.Sprintf("%+v", opera.GetVmConfig(rules)), fmt.Sprintf("%+v", got.vmConfig))
 
 			stateDb := state.NewMockStateDB(ctrl)

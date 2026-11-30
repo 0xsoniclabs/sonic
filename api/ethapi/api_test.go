@@ -1411,7 +1411,7 @@ func TestApplyPreBlockSystemCalls(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotNil(t, vmenv)
-			require.Equal(t, rules.Upgrades.AccountFreeze, blockRules.accountFreeze)
+			require.Equal(t, rules.Upgrades, blockRules.upgrades)
 		})
 	}
 }
