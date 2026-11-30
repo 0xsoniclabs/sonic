@@ -27,6 +27,8 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,6 +87,33 @@ func TestAccountFreeze_FrozenSenders(t *testing.T) {
 		content := poolContentFrom(t, net, account.Address())
 		require.Empty(t, content["queued"])
 		require.Empty(t, content["pending"])
+	})
+
+	t.Run("freeze applies only after the freezing transaction", func(t *testing.T) {
+		sender := tests.MakeAccountWithBalance(t, net, oneS)
+		account := tests.MakeAccountWithBalance(t, net, oneS)
+		abi, err := freeze_registry.RegistryMetaData.GetAbi()
+		require.NoError(t, err)
+		input, err := abi.Pack("setFrozen", account.Address(), true)
+		require.NoError(t, err)
+		freezeAndPay := program.New().
+			Mstore(input, 0).
+			Call(nil, freeze_registry.GetAddress(), 0, 0, len(input), 0, 0).Op(vm.POP).
+			Call(nil, account.Address(), 1, 0, 0, 0, 0).Op(vm.POP).
+			Bytes()
+
+		// the freezing transaction still pays account, as its own freeze does not apply to it
+		receipt, err := net.Run(tests.CreateTransaction(t, net, &types.LegacyTx{Value: big.NewInt(1), Gas: 1_000_000, Data: freezeAndPay}, sender))
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+		balance, err := client.BalanceAt(t.Context(), account.Address(), nil)
+		require.NoError(t, err)
+		require.Equal(t, new(big.Int).Add(oneS, big.NewInt(1)), balance)
+
+		// the next transaction paying account fails, as the freeze applies to it
+		receipt, err = net.Run(valueTransfer(t, net, sender, account.Address()))
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 	})
 }
 

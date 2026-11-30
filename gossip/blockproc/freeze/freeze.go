@@ -48,13 +48,15 @@ type Checker interface {
 
 // StateReader is the part of the state needed to read the registry.
 type StateReader interface {
-	GetState(common.Address, common.Hash) common.Hash
+	GetStateAndCommittedState(common.Address, common.Hash) (common.Hash, common.Hash)
 }
 
 // RegistryChecker is a Checker reading the registry's storage slots from a
-// state. The zero address, params.SystemAddress and system contracts are never
-// frozen, whatever the registry says, so that internal transactions and system
-// calls are never blocked.
+// state as committed before the running transaction, so the transaction's own
+// writes to the registry do not apply to it. The zero address,
+// params.SystemAddress and system contracts are never frozen, whatever the
+// registry says, so that internal transactions and system calls are never
+// blocked.
 type RegistryChecker struct {
 	enabled bool // feature flag `AccountFreeze` is enabled
 	db      StateReader
@@ -76,7 +78,8 @@ func (c *RegistryChecker) IsFrozen(account common.Address) bool {
 	if !c.enabled || account == (common.Address{}) || account == params.SystemAddress || isSystemContract(account) {
 		return false
 	}
-	return c.db.GetState(registry.GetAddress(), registry.GetFrozenSlot(account)) != (common.Hash{})
+	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenSlot(account))
+	return committed != (common.Hash{})
 }
 
 // IsOptedOut implements Checker.
@@ -84,7 +87,8 @@ func (c *RegistryChecker) IsOptedOut(token common.Address) bool {
 	if !c.enabled {
 		return false
 	}
-	return c.db.GetState(registry.GetAddress(), registry.GetOptedOutSlot(token)) != (common.Hash{})
+	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutSlot(token))
+	return committed != (common.Hash{})
 }
 
 func isSystemContract(addr common.Address) bool {

@@ -41,11 +41,11 @@ import (
 // registryState is a StateReader holding only the registry's storage.
 type registryState map[common.Hash]common.Hash
 
-func (s registryState) GetState(addr common.Address, key common.Hash) common.Hash {
+func (s registryState) GetStateAndCommittedState(addr common.Address, key common.Hash) (common.Hash, common.Hash) {
 	if addr != registry.GetAddress() {
-		return common.Hash{}
+		return common.Hash{}, common.Hash{}
 	}
-	return s[key]
+	return s[key], s[key]
 }
 
 // Any non-zero slot lists the address, not only Solidity's `true`.
@@ -105,7 +105,7 @@ func TestRegistryChecker_IsOptedOut_ReadsRegistry(t *testing.T) {
 	}
 }
 
-func TestRegistryChecker_ReadsWhatTheRegistryContractWrites(t *testing.T) {
+func TestRegistryChecker_ReadsWhatTheRegistryContractCommitted(t *testing.T) {
 	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	require.NoError(t, err)
 	implementation := registry.GetImplementationAddress()
@@ -132,11 +132,12 @@ func TestRegistryChecker_ReadsWhatTheRegistryContractWrites(t *testing.T) {
 
 	account, token := common.Address{0xa}, common.Address{0x7}
 	checker := NewRegistryChecker(true, db)
+	call("setFrozen", account, true)
+	call("setOptedOut", token, true)
 	require.False(t, checker.IsFrozen(account))
 	require.False(t, checker.IsOptedOut(token))
 
-	call("setFrozen", account, true)
-	call("setOptedOut", token, true)
+	db.Finalise(params.Rules{})
 	require.True(t, checker.IsFrozen(account))
 	require.True(t, checker.IsOptedOut(token))
 	require.False(t, checker.IsFrozen(token))
@@ -144,6 +145,10 @@ func TestRegistryChecker_ReadsWhatTheRegistryContractWrites(t *testing.T) {
 
 	call("setFrozen", account, false)
 	call("setOptedOut", token, false)
+	require.True(t, checker.IsFrozen(account))
+	require.True(t, checker.IsOptedOut(token))
+
+	db.Finalise(params.Rules{})
 	require.False(t, checker.IsFrozen(account))
 	require.False(t, checker.IsOptedOut(token))
 }

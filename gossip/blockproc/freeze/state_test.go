@@ -51,6 +51,7 @@ func newState(t *testing.T) (*StateDB, *state.StateDB) {
 	for _, account := range []common.Address{frozenAccount, unfrozenAccount} {
 		inner.SetBalance(account, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
 	}
+	inner.Finalise(params.Rules{})
 	return Wrap(inner, NewRegistryChecker(true, inner)), inner
 }
 
@@ -177,6 +178,7 @@ func TestStateDB_EVM_TracksFrozenMoves(t *testing.T) {
 			caller := common.Address{0x3}
 			inner.SetBalance(caller, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
 			inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(newFrozen), common.Hash{31: 1})
+			inner.Finalise(params.Rules{})
 			inner.SetBalance(newFrozen, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
 			inner.SetCode(frozenAccount, test.frozenCode, tracing.CodeChangeUnspecified)
 			inner.SetCode(unfrozenAccount, test.unfrozenCode, tracing.CodeChangeUnspecified)
@@ -216,6 +218,7 @@ func TestStateDB_AddLog_TracksFrozenTokenMoves(t *testing.T) {
 func TestIsFrozenTokenLog_DetectsTokenEventsNamingFrozenAccounts(t *testing.T) {
 	db, inner := newState(t)
 	inner.SetState(registry.GetAddress(), registry.GetOptedOutSlot(optedOutToken), common.Hash{31: 1})
+	inner.Finalise(params.Rules{})
 	topic := func(a common.Address) common.Hash { return common.BytesToHash(a.Bytes()) }
 
 	tests := map[string]struct {
