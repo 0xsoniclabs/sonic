@@ -3019,13 +3019,16 @@ func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, 
 		return nil, err
 	}
 
-	var txIndex uint
+	// Get state. Without an explicit txIndex the call is traced on top of the
+	// state after the whole block, matching eth_call and go-ethereum's
+	// debug_traceCall. With txIndex the state is rebuilt from the parent block
+	// and the block's transactions before that index are replayed.
+	var statedb state.StateDB
 	if config != nil && config.TxIndex != nil {
-		txIndex = uint(*config.TxIndex)
+		_, statedb, err = stateAtTransaction(ctx, block, int(*config.TxIndex), api.b)
+	} else {
+		statedb, _, err = api.b.StateAndBlockByNumberOrHash(ctx, rpc.BlockNumberOrHashWithHash(block.Hash, false))
 	}
-
-	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), api.b)
 	if err != nil {
 		return nil, err
 	}

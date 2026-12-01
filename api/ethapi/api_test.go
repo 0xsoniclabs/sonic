@@ -429,6 +429,47 @@ func TestReplayTransactionOnEmptyBlock(t *testing.T) {
 	require.NoError(t, err, "must be possible to replay tx on empty block")
 }
 
+func TestTraceCall_StateSelectionFollowsTxIndex(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockBackend := NewMockBackend(ctrl)
+	mockState := state.NewMockStateDB(ctrl)
+
+	block := &evmcore.EvmBlock{}
+	block.Number = big.NewInt(5)
+	block.Hash = common.Hash{0x05}
+	block.ParentHash = common.Hash{0x04}
+	any := gomock.Any()
+	mockBackend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
+	mockBackend.EXPECT().BlockByNumber(any, any).Return(block, nil).AnyTimes()
+	mockBackend.EXPECT().RPCGasCap().Return(uint64(10000000)).AnyTimes()
+	mockBackend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(getEvmFunc(mockState)).AnyTimes()
+	mockBackend.EXPECT().ChainConfig(gomock.Any()).Return(&params.ChainConfig{}).AnyTimes()
+	setExpectedStateCalls(mockState)
+
+	api := NewPublicDebugAPI(mockBackend, 10000, 10000, false)
+	blockNr := rpc.BlockNumberOrHashWithNumber(5)
+
+	// Without txIndex the call runs on top of the block's post-state, like
+	// eth_call, so the parent state must not be loaded.
+	mockBackend.EXPECT().
+		StateAndBlockByNumberOrHash(any, rpc.BlockNumberOrHashWithHash(block.Hash, false)).
+		Return(mockState, nil, nil).
+		Times(1)
+	_, err := api.TraceCall(context.Background(), getTxArgs(t), blockNr, &TraceCallConfig{})
+	require.NoError(t, err)
+
+	// An explicit txIndex keeps the replay-from-parent semantics.
+	txIndex := hexutil.Uint(0)
+	mockBackend.EXPECT().
+		StateAndBlockByNumberOrHash(any, rpc.BlockNumberOrHashWithHash(block.ParentHash, false)).
+		Return(mockState, nil, nil).
+		Times(1)
+	_, err = api.TraceCall(context.Background(), getTxArgs(t), blockNr, &TraceCallConfig{TxIndex: &txIndex})
+	require.NoError(t, err)
+}
+
 func TestTraceCall_RestrictsTracersToWhitelist(t *testing.T) {
 	const customJS = "{step:function(){},result:function(){return 0}}"
 	whitelisted := "callTracer"
