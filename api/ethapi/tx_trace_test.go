@@ -497,6 +497,39 @@ func setupBackendForCallMany(t *testing.T) (*MockBackend, *state.MockStateDB) {
 	return backend, mockState
 }
 
+func TestTraceCallAndCallMany_UseBlockPostStateWithoutTxIndex(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockState := state.NewMockStateDB(ctrl)
+	mockState.EXPECT().Release().AnyTimes()
+	setExpectedStateCalls(mockState)
+	block := traceTestBlock()
+	block.Hash = common.Hash{0x05}
+	block.ParentHash = common.Hash{0x04}
+	backend := NewMockBackend(ctrl)
+	backend.EXPECT().GetNetworkRules(gomock.Any(), gomock.Any()).Return(&opera.Rules{}, nil).AnyTimes()
+	backend.EXPECT().RPCEVMTimeout().Return(time.Duration(0)).AnyTimes()
+	backend.EXPECT().GetEVM(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(makeTestEVM(opera.Upgrades{})).AnyTimes()
+	backend.EXPECT().BlockByNumber(gomock.Any(), gomock.Any()).Return(block, nil).AnyTimes()
+	backend.EXPECT().RPCGasCap().Return(uint64(10_000_000)).AnyTimes()
+	// Both calls must run on the block's own post-state, never on the parent.
+	backend.EXPECT().
+		StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithHash(block.Hash, false)).
+		Return(mockState, block, nil).
+		Times(2)
+
+	api := &PublicTxTraceAPI{b: backend}
+	blockNr := rpc.BlockNumberOrHashWithNumber(1)
+	from, to := common.Address{1}, common.Address{2}
+	args := TransactionArgs{From: &from, To: &to}
+
+	_, err := api.Call(t.Context(), args, []string{TraceTypeTrace}, blockNr, nil)
+	require.NoError(t, err)
+
+	_, err = api.CallMany(t.Context(), []CallRequest{{Args: args, TraceTypes: []string{TraceTypeTrace}}}, blockNr, nil)
+	require.NoError(t, err)
+}
+
 func TestCallMany_TraceTypeValidation(t *testing.T) {
 	tests := []struct {
 		name       string

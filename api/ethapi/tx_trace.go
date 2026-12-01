@@ -182,7 +182,7 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 	}
 
 	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), s.b)
+	statedb, err := stateForCall(ctx, block, config, s.b)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +629,7 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 		return nil, err
 	}
 
-	_, statedb, err := stateAtTransaction(ctx, block, 0, s.b)
+	statedb, err := stateForCall(ctx, block, config, s.b)
 	if err != nil {
 		return nil, err
 	}
