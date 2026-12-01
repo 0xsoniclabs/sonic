@@ -19,6 +19,7 @@ package account_freeze
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -26,14 +27,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	freeze_registry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/contract/sfc100"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
 	"github.com/0xsoniclabs/sonic/tests"
+	testbundles "github.com/0xsoniclabs/sonic/tests/bundles"
+	"github.com/0xsoniclabs/sonic/tests/contracts/counter"
 	"github.com/0xsoniclabs/sonic/tests/contracts/erc1155"
 	"github.com/0xsoniclabs/sonic/tests/contracts/erc20"
 	"github.com/0xsoniclabs/sonic/tests/contracts/erc721"
 	"github.com/0xsoniclabs/sonic/tests/contracts/payer"
 	"github.com/0xsoniclabs/sonic/tests/contracts/selfdestruct"
+	"github.com/0xsoniclabs/sonic/tests/gas_subsidies"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -43,6 +50,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
@@ -105,31 +113,36 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Empty(t, content["pending"])
 	})
 
-	t.Run("freeze applies only after the freezing transaction", func(t *testing.T) {
+	t.Run("freeze applies from the transaction after the freezing one", func(t *testing.T) {
 		sender := tests.MakeAccountWithBalance(t, net, oneS)
-		account := tests.MakeAccountWithBalance(t, net, oneS)
+		account := tests.NewAccount().Address()
 		abi, err := freeze_registry.RegistryMetaData.GetAbi()
 		require.NoError(t, err)
-		input, err := abi.Pack("setFrozen", account.Address(), true)
+		input, err := abi.Pack("setFrozen", account, true)
 		require.NoError(t, err)
 		freezeAndPay := program.New().
 			Mstore(input, 0).
 			Call(nil, freeze_registry.GetAddress(), 0, 0, len(input), 0, 0).Op(vm.POP).
-			Call(nil, account.Address(), 1, 0, 0, 0, 0).Op(vm.POP).
+			Call(nil, account, 1, 0, 0, 0, 0).Op(vm.POP).
 			Bytes()
+		// one sender sends both, as a block keeps only the order of the
+		// transactions of a sender
+		freezing := tests.CreateTransaction(t, net, &types.LegacyTx{Value: big.NewInt(1), Gas: 1_000_000, Data: freezeAndPay}, sender)
+		payment := tests.CreateTransaction(t, net, &types.LegacyTx{Nonce: 1, To: &account, Value: big.NewInt(1), Gas: 21_000}, sender)
 
+		_, err = net.ForceEmitAll(t.Context(), []*types.Transaction{freezing, payment})
+		require.NoError(t, err)
+		receipts, err := net.GetReceipts([]common.Hash{freezing.Hash(), payment.Hash()})
+		require.NoError(t, err)
+		require.Equal(t, receipts[0].BlockNumber, receipts[1].BlockNumber)
+		require.Equal(t, []uint64{types.ReceiptStatusSuccessful, types.ReceiptStatusFailed}, []uint64{receipts[0].Status, receipts[1].Status})
 		// the freezing transaction still pays account, as its own freeze does not apply to it
-		receipt, err := net.Run(tests.CreateTransaction(t, net, &types.LegacyTx{Value: big.NewInt(1), Gas: 1_000_000, Data: freezeAndPay}, sender))
-		require.NoError(t, err)
-		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
-		balance, err := client.BalanceAt(t.Context(), account.Address(), nil)
-		require.NoError(t, err)
-		require.Equal(t, new(big.Int).Add(oneS, big.NewInt(1)), balance)
+		require.Equal(t, big.NewInt(1), balanceOf(t, client, account))
 
-		// the next transaction paying account fails, as the freeze applies to it
-		receipt, err = net.Run(valueTransfer(t, net, sender, account.Address()))
-		require.NoError(t, err)
-		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+		// tracing the payment replays the freeze before it
+		var trace map[string]any
+		require.NoError(t, client.Client().Call(&trace, "debug_traceTransaction", payment.Hash(), map[string]any{"tracer": "callTracer"}))
+		require.Equal(t, "account is frozen", trace["revertReason"])
 	})
 
 	t.Run("native S sent to a frozen account fails", func(t *testing.T) {
@@ -231,20 +244,42 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 	})
 
 	t.Run("selfdestruct cannot pay a frozen account", func(t *testing.T) {
-		factory, receipt, err := tests.DeployContract(net, selfdestruct.DeploySelfDestructFactory)
-		require.NoError(t, err)
-		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
-		before := balanceOf(t, client, frozen.Address())
+		cases := map[string]struct {
+			destroy func(*testing.T, *selfdestruct.SelfDestructFactory) *types.Transaction
+		}{
+			"contract created in the same transaction": {destroy: func(t *testing.T, factory *selfdestruct.SelfDestructFactory) *types.Transaction {
+				opts := unsentOpts(t, net, net.GetSessionSponsor())
+				opts.Value = big.NewInt(1)
+				tx, err := factory.CreateAndDestroy(opts, frozen.Address())
+				require.NoError(t, err)
+				return tx
+			}},
+			"contract created earlier": {destroy: func(t *testing.T, factory *selfdestruct.SelfDestructFactory) *types.Transaction {
+				receipt, err := net.Apply(func(opts *bind.TransactOpts) (*types.Transaction, error) {
+					opts.Value = big.NewInt(1)
+					return factory.Create(opts)
+				})
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+				tx, err := factory.Destroy(unsentOpts(t, net, net.GetSessionSponsor()), frozen.Address())
+				require.NoError(t, err)
+				return tx
+			}},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				factory, receipt, err := tests.DeployContract(net, selfdestruct.DeploySelfDestructFactory)
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+				before := balanceOf(t, client, frozen.Address())
 
-		opts := unsentOpts(t, net, net.GetSessionSponsor())
-		opts.Value = big.NewInt(1)
-		tx, err := factory.CreateAndDestroy(opts, frozen.Address())
-		require.NoError(t, err)
-		receipt, err = net.Run(tx)
-		require.NoError(t, err)
-		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+				receipt, err = net.Run(c.destroy(t, factory))
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 
-		require.Equal(t, before, balanceOf(t, client, frozen.Address()))
+				require.Equal(t, before, balanceOf(t, client, frozen.Address()))
+			})
+		}
 	})
 
 	t.Run("contract creation cannot pay a frozen address", func(t *testing.T) {
@@ -319,22 +354,49 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, int64(10), balanceOf(t, client, address).Int64())
 	})
 
-	t.Run("frozen contract cannot selfdestruct its funds away", func(t *testing.T) {
-		contract, receipt, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *selfdestruct.SelfDestruct, error) {
-			opts.Value = big.NewInt(1)
-			return selfdestruct.DeploySelfDestruct(opts, backend, false, false, common.Address{})
-		})
+	t.Run("frozen contract runs calls that move no funds", func(t *testing.T) {
+		contract, receipt, err := tests.DeployContract(net, counter.DeployCounter)
 		require.NoError(t, err)
-		address := receipt.ContractAddress
-		freeze(t, net, reg, address, true)
+		freeze(t, net, reg, receipt.ContractAddress, true)
 
-		tx, err := contract.DestroyContract(unsentOpts(t, net, net.GetSessionSponsor()), false, common.Address{0x1})
+		tx, err := contract.IncrementCounter(unsentOpts(t, net, net.GetSessionSponsor()))
 		require.NoError(t, err)
 		receipt, err = net.Run(tx)
 		require.NoError(t, err)
-		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
 
-		require.Equal(t, int64(1), balanceOf(t, client, address).Int64())
+		count, err := contract.GetCount(nil)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), count.Int64())
+	})
+
+	t.Run("frozen contract selfdestructs", func(t *testing.T) {
+		cases := map[string]struct {
+			toItself bool
+			status   uint64
+		}{
+			"to another account fails":             {toItself: false, status: types.ReceiptStatusFailed},
+			"to itself succeeds, as nothing moves": {toItself: true, status: types.ReceiptStatusSuccessful},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				contract, receipt, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *selfdestruct.SelfDestruct, error) {
+					opts.Value = big.NewInt(1)
+					return selfdestruct.DeploySelfDestruct(opts, backend, false, false, common.Address{})
+				})
+				require.NoError(t, err)
+				address := receipt.ContractAddress
+				freeze(t, net, reg, address, true)
+
+				tx, err := contract.DestroyContract(unsentOpts(t, net, net.GetSessionSponsor()), c.toItself, common.Address{0x1})
+				require.NoError(t, err)
+				receipt, err = net.Run(tx)
+				require.NoError(t, err)
+				require.Equal(t, c.status, receipt.Status)
+
+				require.Equal(t, int64(1), balanceOf(t, client, address).Int64())
+			})
+		}
 	})
 
 	t.Run("EIP-7702 delegated frozen account cannot move its funds", func(t *testing.T) {
@@ -366,6 +428,27 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, before, balanceOf(t, client, account.Address()))
 	})
 
+	t.Run("authorization of a frozen account is applied", func(t *testing.T) {
+		account := tests.MakeAccountWithBalance(t, net, oneS)
+		freeze(t, net, reg, account.Address(), true)
+		delegate := tests.MustDeployContract(t, net, payer.DeployPayer)
+		auth, err := types.SignSetCode(account.PrivateKey, types.SetCodeAuthorization{
+			ChainID: *uint256.MustFromBig(net.GetChainId()),
+			Address: delegate,
+		})
+		require.NoError(t, err)
+
+		receipt, err := net.Run(tests.CreateTransaction(t, net, &types.SetCodeTx{
+			To: common.Address{0x1}, Gas: 100_000, AuthList: []types.SetCodeAuthorization{auth},
+		}, net.GetSessionSponsor()))
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+
+		code, err := client.CodeAt(t.Context(), account.Address(), nil)
+		require.NoError(t, err)
+		require.Equal(t, types.AddressToDelegation(delegate), code)
+	})
+
 	t.Run("tokens cannot move to a frozen account", func(t *testing.T) {
 		sponsor := net.GetSessionSponsor().Address()
 		token, _ := deployToken(t, net)
@@ -384,6 +467,12 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		}{
 			"erc-20": {transfer: func(opts *bind.TransactOpts) (*types.Transaction, error) {
 				return token.Transfer(opts, frozen.Address(), big.NewInt(1))
+			}},
+			"erc-20 mint": {transfer: func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				return token.Mint(opts, frozen.Address(), big.NewInt(1))
+			}},
+			"erc-20 zero value": {transfer: func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				return token.Transfer(opts, frozen.Address(), big.NewInt(0))
 			}},
 			"erc-721": {transfer: func(opts *bind.TransactOpts) (*types.Transaction, error) {
 				return nft.TransferFrom(opts, sponsor, frozen.Address(), big.NewInt(1))
@@ -404,6 +493,34 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 				require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 			})
 		}
+	})
+
+	t.Run("frozen ERC-1155 operator cannot move tokens between unfrozen accounts", func(t *testing.T) {
+		sponsor := net.GetSessionSponsor()
+		multi, receipt, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *erc1155.Erc1155, error) {
+			return erc1155.DeployErc1155(opts, backend, []*big.Int{big.NewInt(1)}, []*big.Int{big.NewInt(10)})
+		})
+		require.NoError(t, err)
+		multiAddr := receipt.ContractAddress
+		operator, receipt, err := tests.DeployContract(net, payer.DeployPayer)
+		require.NoError(t, err)
+		operatorAddr := receipt.ContractAddress
+		receipt, err = net.Apply(func(opts *bind.TransactOpts) (*types.Transaction, error) {
+			return multi.SetApprovalForAll(opts, operatorAddr, true)
+		})
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+		freeze(t, net, reg, operatorAddr, true)
+
+		multiABI, err := erc1155.Erc1155MetaData.GetAbi()
+		require.NoError(t, err)
+		input, err := multiABI.Pack("safeTransferFrom", sponsor.Address(), common.Address{0x1}, big.NewInt(1), big.NewInt(1), []byte{})
+		require.NoError(t, err)
+		tx, err := operator.Forward(unsentOpts(t, net, sponsor), multiAddr, input)
+		require.NoError(t, err)
+		receipt, err = net.Run(tx)
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 	})
 
 	t.Run("old allowance cannot move tokens out of a frozen account", func(t *testing.T) {
@@ -462,6 +579,51 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
 	})
 
+	t.Run("zero address, system address and system contracts cannot be frozen", func(t *testing.T) {
+		token, _ := deployToken(t, net)
+		contract, _ := deployFundedPayer(t, net, 1)
+		sfcContract, err := sfc100.NewContract(sfc.ContractAddress, client)
+		require.NoError(t, err)
+
+		// each move involves the listed address; a mint's Transfer event names
+		// the zero address as sender
+		cases := map[string]struct {
+			address common.Address
+			move    func(*bind.TransactOpts) (*types.Transaction, error)
+		}{
+			"zero address": {
+				address: common.Address{},
+				move: func(opts *bind.TransactOpts) (*types.Transaction, error) {
+					return token.Mint(opts, common.Address{0x1}, big.NewInt(1))
+				},
+			},
+			"system address": {
+				address: params.SystemAddress,
+				move: func(opts *bind.TransactOpts) (*types.Transaction, error) {
+					return contract.Pay(opts, params.SystemAddress, big.NewInt(1))
+				},
+			},
+			"SFC": {
+				address: sfc.ContractAddress,
+				move: func(opts *bind.TransactOpts) (*types.Transaction, error) {
+					opts.Value = big.NewInt(1)
+					return sfcContract.Delegate(opts, big.NewInt(1)) // to validator 1
+				},
+			},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				freeze(t, net, reg, c.address, true)
+
+				tx, err := c.move(unsentOpts(t, net, net.GetSessionSponsor()))
+				require.NoError(t, err)
+				receipt, err := net.Run(tx)
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+			})
+		}
+	})
+
 	t.Run("unfreezing restores normal behaviour", func(t *testing.T) {
 		sender := tests.MakeAccountWithBalance(t, net, oneS)
 		freeze(t, net, reg, frozen.Address(), false)
@@ -474,6 +636,240 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
 	})
+}
+
+func TestAccountFreeze_BundledTransactions(t *testing.T) {
+	upgrades := opera.GetCantoUpgrades()
+	upgrades.AccountFreeze = true
+	upgrades.TransactionBundles = true
+	net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
+		Upgrades: &upgrades,
+	})
+
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	reg, err := freeze_registry.NewRegistry(freeze_registry.GetAddress(), client)
+	require.NoError(t, err)
+
+	oneS := big.NewInt(1e18)
+	sender := tests.MakeAccountWithBalance(t, net, oneS)
+	frozen := tests.MakeAccountWithBalance(t, net, oneS)
+	freeze(t, net, reg, frozen.Address(), true)
+	signer := types.LatestSignerForChainID(net.GetChainId())
+	transfer := func(t *testing.T, from *tests.Account, to common.Address) bundle.BuilderStep {
+		return testbundles.Step(t, net, from, &types.AccessListTx{To: &to, Value: big.NewInt(1), Gas: 21_000})
+	}
+
+	t.Run("pool rejects a bundle involving a frozen account", func(t *testing.T) {
+		cases := map[string]struct {
+			from *tests.Account
+			to   common.Address
+		}{
+			"frozen sender":       {from: frozen, to: common.Address{0x1}},
+			"moving frozen funds": {from: sender, to: frozen.Address()},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				block, err := client.BlockNumber(t.Context())
+				require.NoError(t, err)
+				envelope := bundle.NewBuilder().WithSigner(signer).SetEarliest(block).
+					AllOf(transfer(t, c.from, c.to)).
+					Build()
+
+				_, err = net.Send(envelope)
+				require.ErrorContains(t, err, "bundle trial-run failed")
+			})
+		}
+	})
+
+	t.Run("bundle involving a frozen account", func(t *testing.T) {
+		other := tests.MakeAccountWithBalance(t, net, oneS)
+		// the bundle runs a transfer from `from` to `to` with flags, followed by
+		// one of other; want holds the statuses of the transactions included
+		cases := map[string]struct {
+			from  *tests.Account
+			to    common.Address
+			flags bundle.ExecutionFlags
+			want  []uint64
+		}{
+			"frozen sender rolls it back": {
+				from: frozen,
+				to:   common.Address{0x1},
+			},
+			"tolerated frozen sender is skipped": {
+				from:  frozen,
+				to:    common.Address{0x1},
+				flags: bundle.EF_TolerateInvalid,
+				want:  []uint64{types.ReceiptStatusSuccessful},
+			},
+			"moving frozen funds rolls it back": {
+				from: sender,
+				to:   frozen.Address(),
+			},
+			"tolerated move of frozen funds fails": {
+				from:  sender,
+				to:    frozen.Address(),
+				flags: bundle.EF_TolerateFailed,
+				want:  []uint64{types.ReceiptStatusFailed, types.ReceiptStatusSuccessful},
+			},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				block, err := client.BlockNumber(t.Context())
+				require.NoError(t, err)
+				envelope, txBundle, plan := bundle.NewBuilder().WithSigner(signer).SetEarliest(block).
+					AllOf(transfer(t, c.from, c.to).WithFlags(c.flags), transfer(t, other, common.Address{0x1})).
+					BuildEnvelopeBundleAndPlan()
+
+				_, err = net.ForceEmit(t.Context(), envelope)
+				require.NoError(t, err)
+				_, err = testbundles.WaitForBundleExecution(t.Context(), client.Client(), plan.Hash())
+				require.NoError(t, err)
+
+				var got []uint64
+				for _, tx := range txBundle.GetTransactionsInReferencedOrder() {
+					receipt, err := client.TransactionReceipt(t.Context(), tx.Hash())
+					if errors.Is(err, ethereum.NotFound) {
+						continue
+					}
+					require.NoError(t, err)
+					got = append(got, receipt.Status)
+				}
+				require.Equal(t, c.want, got)
+			})
+		}
+	})
+
+	t.Run("freeze earlier in the same block rolls a bundle back", func(t *testing.T) {
+		account := tests.MakeAccountWithBalance(t, net, oneS)
+		// one sender sends both, as a block keeps only the order of the
+		// transactions of a sender
+		sponsor := net.GetSessionSponsor()
+		freezing, err := reg.SetFrozen(unsentOpts(t, net, sponsor), account.Address(), true)
+		require.NoError(t, err)
+		block, err := client.BlockNumber(t.Context())
+		require.NoError(t, err)
+		envelope, _, plan := bundle.NewBuilder().WithSigner(signer).SetEarliest(block).
+			SetEnvelopeSenderKey(sponsor.PrivateKey).SetEnvelopeNonce(freezing.Nonce() + 1).
+			AllOf(transfer(t, account, common.Address{0x1})).
+			BuildEnvelopeBundleAndPlan()
+
+		_, err = net.ForceEmitAll(t.Context(), []*types.Transaction{freezing, envelope})
+		require.NoError(t, err)
+		receipt, err := net.GetReceipt(freezing.Hash())
+		require.NoError(t, err)
+		info, err := testbundles.WaitForBundleExecution(t.Context(), client.Client(), plan.Hash())
+		require.NoError(t, err)
+		require.EqualValues(t, receipt.BlockNumber.Uint64(), info.Block)
+		require.Zero(t, info.Count)
+	})
+}
+
+func TestAccountFreeze_SponsoredTransactions(t *testing.T) {
+	upgrades := opera.GetCantoUpgrades()
+	upgrades.AccountFreeze = true
+	upgrades.GasSubsidies = true
+	net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
+		Upgrades: &upgrades,
+	})
+
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	reg, err := freeze_registry.NewRegistry(freeze_registry.GetAddress(), client)
+	require.NoError(t, err)
+
+	oneS := big.NewInt(1e18)
+	sender := tests.MakeAccountWithBalance(t, net, oneS)
+	frozen := tests.MakeAccountWithBalance(t, net, oneS)
+	freeze(t, net, reg, frozen.Address(), true)
+
+	subsidies := gas_subsidies.Fund(t, net, frozen.Address(), oneS)
+	fundOf := func(t *testing.T, sponsee common.Address, block *big.Int) uint64 {
+		_, id, err := subsidies.AccountSponsorshipFundId(nil, sponsee)
+		require.NoError(t, err)
+		sponsorship, err := subsidies.Sponsorships(&bind.CallOpts{BlockNumber: block}, id)
+		require.NoError(t, err)
+		return sponsorship.Funds.Uint64()
+	}
+
+	t.Run("pool rejects sponsored transaction of a frozen sender", func(t *testing.T) {
+		_, err := net.Send(sponsoredTransfer(t, net, frozen, common.Address{0x1}))
+		require.ErrorContains(t, err, "account is frozen")
+	})
+
+	t.Run("sponsored transaction of a frozen sender is skipped in a block", func(t *testing.T) {
+		tx := sponsoredTransfer(t, net, frozen, common.Address{0x1})
+		before := fundOf(t, frozen.Address(), nil)
+
+		// once a transaction of sender emitted with it is mined, so is the block that skips it
+		included := valueTransfer(t, net, sender, common.Address{0x1})
+		_, err := net.ForceEmitAll(t.Context(), []*types.Transaction{tx, included})
+		require.NoError(t, err)
+		_, err = net.GetReceipt(included.Hash())
+		require.NoError(t, err)
+
+		_, err = client.TransactionReceipt(t.Context(), tx.Hash())
+		require.ErrorIs(t, err, ethereum.NotFound)
+		require.Equal(t, before, fundOf(t, frozen.Address(), nil))
+	})
+
+	t.Run("sponsored transaction moving frozen funds fails and is paid for", func(t *testing.T) {
+		gas_subsidies.Fund(t, net, sender.Address(), oneS)
+
+		receipt, err := net.Run(sponsoredTransfer(t, net, sender, frozen.Address()))
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+
+		parent := new(big.Int).Sub(receipt.BlockNumber, big.NewInt(1))
+		require.Less(t, fundOf(t, sender.Address(), receipt.BlockNumber), fundOf(t, sender.Address(), parent))
+	})
+}
+
+func TestAccountFreeze_AppliesOnlyWhileEnabledOnARunningNetwork(t *testing.T) {
+	upgrades := opera.GetCantoUpgrades()
+	upgrades.AccountFreeze = true
+	net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
+		Upgrades: &upgrades,
+	})
+
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	reg, err := freeze_registry.NewRegistry(freeze_registry.GetAddress(), client)
+	require.NoError(t, err)
+
+	oneS := big.NewInt(1e18)
+	sender := tests.MakeAccountWithBalance(t, net, oneS)
+	frozen := tests.MakeAccountWithBalance(t, net, oneS)
+	freeze(t, net, reg, frozen.Address(), true)
+	setEnabled := func(enabled bool) {
+		var rules struct{ Upgrades struct{ AccountFreeze bool } }
+		rules.Upgrades.AccountFreeze = enabled
+		tests.UpdateNetworkRules(t, net, rules)
+		net.AdvanceEpoch(t, 1)
+	}
+
+	// while disabled, the frozen account sends and receives
+	setEnabled(false)
+	receipt, err := net.Run(valueTransfer(t, net, frozen, common.Address{0x1}))
+	require.NoError(t, err)
+	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+	receipt, err = net.Run(valueTransfer(t, net, sender, frozen.Address()))
+	require.NoError(t, err)
+	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+
+	// enabled again, the freeze kept in the registry applies again
+	setEnabled(true)
+	_, err = net.Send(valueTransfer(t, net, frozen, common.Address{0x1}))
+	require.ErrorContains(t, err, "account is frozen")
+	receipt, err = net.Run(valueTransfer(t, net, sender, frozen.Address()))
+	require.NoError(t, err)
+	require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 }
 
 func TestAccountFreeze_RPCReportsTheFreezeAsReason(t *testing.T) {
@@ -892,6 +1288,59 @@ func TestAccountFreeze_RPCAppliesTheFreezeOnlyWhileEnabled(t *testing.T) {
 	}
 }
 
+func TestAccountFreeze_RPCAppliesTheFreezeOnlyToCallsWithASender(t *testing.T) {
+	upgrades := opera.GetCantoUpgrades()
+	upgrades.AccountFreeze = true
+	net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
+		Upgrades: &upgrades,
+	})
+
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	reg, err := freeze_registry.NewRegistry(freeze_registry.GetAddress(), client)
+	require.NoError(t, err)
+
+	frozen := tests.NewAccount().Address()
+	freeze(t, net, reg, frozen, true)
+	_, token := deployToken(t, net)
+	tokenAbi, err := erc20.Erc20MetaData.GetAbi()
+	require.NoError(t, err)
+	mint, err := tokenAbi.Pack("mint", frozen, big.NewInt(1))
+	require.NoError(t, err)
+	// created last, as the tracing methods run on the state before the
+	// transactions of the latest block
+	sender := tests.MakeAccountWithBalance(t, net, big.NewInt(1e18)).Address()
+
+	// without a sender, a call runs as the zero address, which is exempt
+	for name, from := range map[string]*common.Address{"with a sender": &sender, "without a sender": nil} {
+		t.Run(name, func(t *testing.T) {
+			call := map[string]any{"from": from, "to": token, "data": hexutil.Bytes(mint)}
+			// eth_createAccessList is left out: it fills in a gas price, which
+			// fails for lack of funds without a sender
+			cases := map[string][]any{
+				"eth_call":        {call, "latest"},
+				"eth_estimateGas": {call, "latest"},
+				"eth_simulateV1":  {map[string]any{"blockStateCalls": []any{map[string]any{"calls": []any{call}}}}, "latest"},
+				"debug_traceCall": {call, "latest", map[string]any{"tracer": "callTracer"}},
+				"trace_call":      {call, []string{"trace"}, "latest"},
+				"trace_callMany":  {[]any{[]any{call, []string{"trace"}}}, "latest"},
+			}
+			for method, args := range cases {
+				t.Run(method, func(t *testing.T) {
+					var result json.RawMessage
+					err := client.Client().Call(&result, method, args...)
+					if from == nil {
+						require.NoError(t, err)
+					}
+					require.Equal(t, from != nil, strings.Contains(fmt.Sprint(err)+string(result), "account is frozen"))
+				})
+			}
+		})
+	}
+}
+
 // fieldsOf returns the fields of m named by the keys of names.
 func fieldsOf(m map[string]any, names map[string]any) map[string]any {
 	fields := map[string]any{}
@@ -977,6 +1426,15 @@ func unsentOpts(t *testing.T, net *tests.IntegrationTestNet, account *tests.Acco
 func valueTransfer(t *testing.T, net *tests.IntegrationTestNet, from *tests.Account, to common.Address) *types.Transaction {
 	t.Helper()
 	return tests.CreateTransaction(t, net, &types.LegacyTx{To: &to, Value: big.NewInt(1), Gas: 21_000}, from)
+}
+
+// sponsoredTransfer signs a transfer of 1 wei from `from` to `to` whose gas is
+// to be paid by a sponsorship.
+func sponsoredTransfer(t *testing.T, net *tests.IntegrationTestNet, from *tests.Account, to common.Address) *types.Transaction {
+	t.Helper()
+	tx := tests.SetTransactionDefaults(t, net, &types.LegacyTx{To: &to, Value: big.NewInt(1), Gas: 21_000}, from)
+	tx.GasPrice = big.NewInt(0)
+	return tests.SignTransaction(t, net.GetChainId(), tx, from)
 }
 
 // waitBlocks lets n blocks pass by sending a transaction for each.
