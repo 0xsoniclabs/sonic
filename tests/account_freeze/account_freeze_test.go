@@ -1333,6 +1333,7 @@ func TestAccountFreeze_RPCAppliesTheFreezeOnlyToCallsWithASender(t *testing.T) {
 					err := client.Client().Call(&result, method, args...)
 					if from == nil {
 						require.NoError(t, err)
+						require.NotContains(t, string(result), `"error"`)
 					}
 					require.Equal(t, from != nil, strings.Contains(fmt.Sprint(err)+string(result), "account is frozen"))
 				})
