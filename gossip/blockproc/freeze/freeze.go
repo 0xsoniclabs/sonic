@@ -27,6 +27,7 @@ import (
 	"github.com/0xsoniclabs/sonic/opera/contracts/driver"
 	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
 	"github.com/0xsoniclabs/sonic/opera/contracts/evmwriter"
+	"github.com/0xsoniclabs/sonic/opera/contracts/netinit"
 	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
@@ -99,7 +100,9 @@ func isSystemContract(addr common.Address) bool {
 		driverauth.ContractAddress,
 		evmwriter.ContractAddress,
 		subsidies.GetAddress(),
-		priorities.GetAddress():
+		priorities.GetAddress(),
+		netinit.ContractAddress,
+		params.HistoryStorageAddress:
 		return true
 	}
 	return false
