@@ -268,8 +268,8 @@ func TestAPI_GetStorageAt_AcceptsValidKeys(t *testing.T) {
 			want: common.Hash{},
 		},
 		"odd length without prefix": {
-			key:  "1",
-			want: common.BigToHash(big.NewInt(1)),
+			key:  "100", // hex, not decimal: 0x100 = 256
+			want: common.BigToHash(big.NewInt(256)),
 		},
 		"full length key": {
 			key:  "0x" + strings.Repeat("ab", common.HashLength),
