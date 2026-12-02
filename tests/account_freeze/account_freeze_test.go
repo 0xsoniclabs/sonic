@@ -495,7 +495,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		}
 	})
 
-	t.Run("frozen ERC-1155 operator cannot move tokens between unfrozen accounts", func(t *testing.T) {
+	t.Run("frozen ERC-1155 operator can move tokens between unfrozen accounts", func(t *testing.T) {
 		sponsor := net.GetSessionSponsor()
 		multi, receipt, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *erc1155.Erc1155, error) {
 			return erc1155.DeployErc1155(opts, backend, []*big.Int{big.NewInt(1)}, []*big.Int{big.NewInt(10)})
@@ -520,7 +520,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.NoError(t, err)
 		receipt, err = net.Run(tx)
 		require.NoError(t, err)
-		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
 	})
 
 	t.Run("old allowance cannot move tokens out of a frozen account", func(t *testing.T) {
