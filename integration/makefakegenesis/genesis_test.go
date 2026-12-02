@@ -52,7 +52,7 @@ func TestFakeGenesis_DeploysSystemContracts(t *testing.T) {
 		{name: "NodeDriver", address: driver.ContractAddress, code: driver.GetContractBin()},
 		{name: "NodeDriverAuth", address: driverauth.ContractAddress, code: driverauth.GetContractBin()},
 		{name: "SFC", address: sfc.ContractAddress, code: sfc.GetContractBin()},
-		{name: "ContractAddress", address: evmwriter.ContractAddress, code: []byte{0}},
+		{name: "EvmWriter", address: evmwriter.ContractAddress, code: []byte{0}},
 	}
 	history := systemContract{name: "HistoryStorage", address: params.HistoryStorageAddress, code: params.HistoryStorageCode}
 	pointingAt := func(implementation common.Address) map[common.Hash]common.Hash {
@@ -75,7 +75,7 @@ func TestFakeGenesis_DeploysSystemContracts(t *testing.T) {
 		want     []systemContract
 	}{
 		"store/Sonic":         {json: false, upgrades: opera.GetSonicUpgrades(), want: base},
-		"store/every feature": {json: false, upgrades: every, want: slices.Concat(base, []systemContract{history})},
+		"store/every feature": {json: false, upgrades: every, want: slices.Concat(base, []systemContract{history}, registries)},
 		"JSON/Sonic":          {json: true, upgrades: opera.GetSonicUpgrades(), want: base},
 		"JSON/every feature":  {json: true, upgrades: every, want: slices.Concat(base, []systemContract{history}, registries)},
 	}

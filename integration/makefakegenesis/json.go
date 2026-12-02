@@ -26,22 +26,14 @@ import (
 	"os"
 	"time"
 
-	freezeRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
-	priorityRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
-	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
-	subsidiesRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
 	"github.com/0xsoniclabs/sonic/integration/makegenesis"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/drivertype"
 	"github.com/0xsoniclabs/sonic/inter/iblockproc"
 	"github.com/0xsoniclabs/sonic/inter/ier"
 	"github.com/0xsoniclabs/sonic/opera"
-	"github.com/0xsoniclabs/sonic/opera/contracts/driver"
 	"github.com/0xsoniclabs/sonic/opera/contracts/driver/drivercall"
-	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
-	"github.com/0xsoniclabs/sonic/opera/contracts/evmwriter"
-	"github.com/0xsoniclabs/sonic/opera/contracts/netinit"
-	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
+	"github.com/0xsoniclabs/sonic/opera/contracts/systemcontracts"
 	"github.com/0xsoniclabs/sonic/opera/genesis"
 	"github.com/0xsoniclabs/sonic/opera/genesisstore"
 	"github.com/0xsoniclabs/sonic/utils"
@@ -52,7 +44,6 @@ import (
 	"github.com/Fantom-foundation/lachesis-base/lachesis"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
 
@@ -107,120 +98,13 @@ func GenerateFakeJsonGenesis(
 	}
 
 	// Create infrastructure contracts.
-	jsonGenesis.Accounts = []Account{
-		{
-			Name:    "NetworkInitializer",
-			Address: netinit.ContractAddress,
-			Code:    netinit.GetContractBin(),
-			Nonce:   1,
-		},
-		{
-			Name:    "NodeDriver",
-			Address: driver.ContractAddress,
-			Code:    driver.GetContractBin(),
-			Nonce:   1,
-		},
-		{
-			Name:    "NodeDriverAuth",
-			Address: driverauth.ContractAddress,
-			Code:    driverauth.GetContractBin(),
-			Nonce:   1,
-		},
-		{
-			Name:    "SFC",
-			Address: sfc.ContractAddress,
-			Code:    sfc.GetContractBin(),
-			Nonce:   1,
-		},
-		{
-			Name:    "ContractAddress",
-			Address: evmwriter.ContractAddress,
-			Code:    []byte{0},
-			Nonce:   1,
-		},
-	}
-
-	// Configure pre-deployed contracts, according to the hardfork of the fake-net
-	if upgrades.Allegro {
-		// Deploy the history storage contract
-		// see: https://eips.ethereum.org/EIPS/eip-2935
+	for _, c := range systemcontracts.Active(upgrades) {
 		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "HistoryStorage",
-			Address: params.HistoryStorageAddress,
-			Code:    params.HistoryStorageCode,
+			Name:    c.Name,
+			Address: c.Address,
+			Code:    c.Code,
 			Nonce:   1,
-		})
-	}
-
-	// Deploy the gas subsidies registry contract if enabled.
-	if upgrades.GasSubsidies {
-		implementationAddress := subsidiesRegistry.GetImplementationAddress()
-		addressAsStorageValue := common.Hash{}
-		copy(addressAsStorageValue[12:], implementationAddress[:])
-		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "GasSubsidiesRegistryProxy",
-			Address: subsidiesRegistry.GetAddress(),
-			Code:    proxy.GetCode(),
-			Nonce:   1,
-			Storage: map[common.Hash]common.Hash{
-				// Set the implementation address in the proxy contract.
-				proxy.GetSlotForImplementation(): addressAsStorageValue,
-			},
-		})
-
-		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "GasSubsidiesRegistryImplementation",
-			Address: implementationAddress,
-			Code:    subsidiesRegistry.GetCode(),
-			Nonce:   1,
-		})
-	}
-
-	// Deploy the transaction priority registry contract if enabled.
-	if upgrades.TransactionPriorities {
-		implementationAddress := priorityRegistry.GetImplementationAddress()
-		addressAsStorageValue := common.Hash{}
-		copy(addressAsStorageValue[12:], implementationAddress[:])
-		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "PriorityRegistryProxy",
-			Address: priorityRegistry.GetAddress(),
-			Code:    proxy.GetCode(),
-			Nonce:   1,
-			Storage: map[common.Hash]common.Hash{
-				// Set the implementation address in the proxy contract.
-				proxy.GetSlotForImplementation(): addressAsStorageValue,
-			},
-		})
-
-		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "PriorityRegistryImplementation",
-			Address: implementationAddress,
-			Code:    priorityRegistry.GetCode(),
-			Nonce:   1,
-		})
-	}
-
-	// Deploy the account freeze registry contract if enabled.
-	if upgrades.AccountFreeze {
-		implementationAddress := freezeRegistry.GetImplementationAddress()
-		addressAsStorageValue := common.Hash{}
-		copy(addressAsStorageValue[12:], implementationAddress[:])
-		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "FreezeRegistryProxy",
-			Address: freezeRegistry.GetAddress(),
-			Code:    proxy.GetCode(),
-			Nonce:   1,
-			Storage: map[common.Hash]common.Hash{
-				// Set the implementation address in the proxy contract.
-				proxy.GetSlotForImplementation(): addressAsStorageValue,
-			},
-		})
-
-		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
-			Name:    "FreezeRegistryImplementation",
-			Address: implementationAddress,
-			Code:    freezeRegistry.GetCode(),
-			Nonce:   1,
+			Storage: c.Storage,
 		})
 	}
 

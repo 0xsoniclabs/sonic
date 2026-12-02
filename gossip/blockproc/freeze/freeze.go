@@ -22,13 +22,7 @@ package freeze
 
 import (
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
-	priorities "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
-	subsidies "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
-	"github.com/0xsoniclabs/sonic/opera/contracts/driver"
-	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
-	"github.com/0xsoniclabs/sonic/opera/contracts/evmwriter"
-	"github.com/0xsoniclabs/sonic/opera/contracts/netinit"
-	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
+	"github.com/0xsoniclabs/sonic/opera/contracts/systemcontracts"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
 )
@@ -76,7 +70,7 @@ func (c *RegistryChecker) IsEnabled() bool {
 
 // IsFrozen implements Checker.
 func (c *RegistryChecker) IsFrozen(account common.Address) bool {
-	if !c.enabled || account == (common.Address{}) || account == params.SystemAddress || isSystemContract(account) {
+	if !c.enabled || account == (common.Address{}) || account == params.SystemAddress || systemcontracts.IsSystemContract(account) {
 		return false
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenSlot(account))
@@ -90,20 +84,4 @@ func (c *RegistryChecker) IsOptedOut(token common.Address) bool {
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutSlot(token))
 	return committed[common.HashLength-1] != 0 // Solidity reads a bool from the slot's lowest byte
-}
-
-func isSystemContract(addr common.Address) bool {
-	switch addr {
-	case registry.GetAddress(),
-		sfc.ContractAddress,
-		driver.ContractAddress,
-		driverauth.ContractAddress,
-		evmwriter.ContractAddress,
-		subsidies.GetAddress(),
-		priorities.GetAddress(),
-		netinit.ContractAddress,
-		params.HistoryStorageAddress:
-		return true
-	}
-	return false
 }
