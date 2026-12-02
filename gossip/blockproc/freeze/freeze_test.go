@@ -49,9 +49,6 @@ func (s registryState) GetStateAndCommittedState(addr common.Address, key common
 	return s[key], s[key]
 }
 
-// Any non-zero slot lists the address, not only Solidity's `true`.
-var listedValues = []common.Hash{{31: 1}, {0: 1}}
-
 func TestRegistryChecker_DisabledReportsNothing(t *testing.T) {
 	account := common.Address{0xf}
 	db := registryState{registry.GetFrozenSlot(account): {31: 1}, registry.GetOptedOutSlot(account): {31: 1}}
@@ -73,11 +70,9 @@ func TestRegistryChecker_DisabledReportsNothing(t *testing.T) {
 
 func TestRegistryChecker_IsFrozen_ReadsRegistry(t *testing.T) {
 	frozen, other := common.Address{0xf}, common.Address{0xa}
-	for _, value := range listedValues {
-		db := registryState{registry.GetFrozenSlot(frozen): value}
-		require.True(t, NewRegistryChecker(true, db).IsFrozen(frozen), "%v", value)
-		require.False(t, NewRegistryChecker(true, db).IsFrozen(other), "%v", value)
-	}
+	db := registryState{registry.GetFrozenSlot(frozen): {31: 1}}
+	require.True(t, NewRegistryChecker(true, db).IsFrozen(frozen))
+	require.False(t, NewRegistryChecker(true, db).IsFrozen(other))
 }
 
 func TestRegistryChecker_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContracts(t *testing.T) {
@@ -101,37 +96,13 @@ func TestRegistryChecker_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContra
 
 func TestRegistryChecker_IsOptedOut_ReadsRegistry(t *testing.T) {
 	token, other := common.Address{0x71}, common.Address{0x70}
-	for _, value := range listedValues {
-		db := registryState{registry.GetOptedOutSlot(token): value}
-		require.True(t, NewRegistryChecker(true, db).IsOptedOut(token), "%v", value)
-		require.False(t, NewRegistryChecker(true, db).IsOptedOut(other), "%v", value)
-	}
+	db := registryState{registry.GetOptedOutSlot(token): {31: 1}}
+	require.True(t, NewRegistryChecker(true, db).IsOptedOut(token))
+	require.False(t, NewRegistryChecker(true, db).IsOptedOut(other))
 }
 
 func TestRegistryChecker_ReadsWhatTheRegistryContractCommitted(t *testing.T) {
-	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
-	require.NoError(t, err)
-	implementation := registry.GetImplementationAddress()
-	db.SetCode(registry.GetAddress(), proxy.GetCode(), tracing.CodeChangeUnspecified)
-	db.SetState(registry.GetAddress(), proxy.GetSlotForImplementation(), common.BytesToHash(implementation.Bytes()))
-	db.SetCode(implementation, registry.GetCode(), tracing.CodeChangeUnspecified)
-
-	evm := vm.NewEVM(vm.BlockContext{
-		CanTransfer: func(vm.StateDB, common.Address, *uint256.Int) bool { return true },
-		Transfer:    func(vm.StateDB, common.Address, common.Address, *uint256.Int, *params.Rules) {},
-		BlockNumber: big.NewInt(1),
-		Time:        1,
-		Random:      &common.Hash{},
-	}, db, params.MergedTestChainConfig, vm.Config{})
-	abi, err := registry.RegistryMetaData.GetAbi()
-	require.NoError(t, err)
-	call := func(method string, addr common.Address, value bool) {
-		t.Helper()
-		input, err := abi.Pack(method, addr, value)
-		require.NoError(t, err)
-		_, _, err = evm.Call(common.Address{}, registry.GetAddress(), input, vm.NewGasBudget(1_000_000, 0), new(uint256.Int))
-		require.NoError(t, err)
-	}
+	db, call := newRegistryBehindProxy(t)
 
 	account, token := common.Address{0xa}, common.Address{0x7}
 	checker := NewRegistryChecker(true, db)
@@ -154,4 +125,59 @@ func TestRegistryChecker_ReadsWhatTheRegistryContractCommitted(t *testing.T) {
 	db.Finalise(params.Rules{})
 	require.False(t, checker.IsFrozen(account))
 	require.False(t, checker.IsOptedOut(token))
+}
+
+func TestRegistryChecker_ReadsSlotValuesLikeTheRegistryContract(t *testing.T) {
+	account := common.Address{0xa}
+	tests := map[string]common.Hash{
+		"empty":              {},
+		"true":               {31: 1},
+		"other lowest byte":  {31: 2},
+		"second-lowest byte": {30: 1},
+		"highest byte":       {0: 1},
+	}
+	for name, value := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, call := newRegistryBehindProxy(t)
+			db.SetState(registry.GetAddress(), registry.GetFrozenSlot(account), value)
+			db.SetState(registry.GetAddress(), registry.GetOptedOutSlot(account), value)
+			db.Finalise(params.Rules{})
+
+			checker := NewRegistryChecker(true, db)
+			require.Equal(t, call("isFrozen", account)[0], checker.IsFrozen(account))
+			require.Equal(t, call("isOptedOut", account)[0], checker.IsOptedOut(account))
+		})
+	}
+}
+
+// newRegistryBehindProxy returns a state holding the registry behind its proxy
+// and a function calling a method of the registry, returning its outputs.
+func newRegistryBehindProxy(t *testing.T) (*state.StateDB, func(method string, args ...any) []any) {
+	t.Helper()
+	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	require.NoError(t, err)
+	implementation := registry.GetImplementationAddress()
+	db.SetCode(registry.GetAddress(), proxy.GetCode(), tracing.CodeChangeUnspecified)
+	db.SetState(registry.GetAddress(), proxy.GetSlotForImplementation(), common.BytesToHash(implementation.Bytes()))
+	db.SetCode(implementation, registry.GetCode(), tracing.CodeChangeUnspecified)
+
+	evm := vm.NewEVM(vm.BlockContext{
+		CanTransfer: func(vm.StateDB, common.Address, *uint256.Int) bool { return true },
+		Transfer:    func(vm.StateDB, common.Address, common.Address, *uint256.Int, *params.Rules) {},
+		BlockNumber: big.NewInt(1),
+		Time:        1,
+		Random:      &common.Hash{},
+	}, db, params.MergedTestChainConfig, vm.Config{})
+	abi, err := registry.RegistryMetaData.GetAbi()
+	require.NoError(t, err)
+	return db, func(method string, args ...any) []any {
+		t.Helper()
+		input, err := abi.Pack(method, args...)
+		require.NoError(t, err)
+		output, _, err := evm.Call(common.Address{}, registry.GetAddress(), input, vm.NewGasBudget(1_000_000, 0), new(uint256.Int))
+		require.NoError(t, err)
+		outputs, err := abi.Unpack(method, output)
+		require.NoError(t, err)
+		return outputs
+	}
 }
