@@ -154,7 +154,7 @@ func GenerateFakeJsonGenesis(
 
 	// Deploy the gas subsidies registry contract if enabled.
 	if upgrades.GasSubsidies {
-		implementationAddress := common.Address{1, 2, 3, 4, 5, 6, 7}
+		implementationAddress := subsidiesRegistry.GetImplementationAddress()
 		addressAsStorageValue := common.Hash{}
 		copy(addressAsStorageValue[12:], implementationAddress[:])
 		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{
@@ -178,7 +178,7 @@ func GenerateFakeJsonGenesis(
 
 	// Deploy the transaction priority registry contract if enabled.
 	if upgrades.TransactionPriorities {
-		implementationAddress := common.Address{1, 2, 3, 4, 5, 6, 8}
+		implementationAddress := priorityRegistry.GetImplementationAddress()
 		addressAsStorageValue := common.Hash{}
 		copy(addressAsStorageValue[12:], implementationAddress[:])
 		jsonGenesis.Accounts = append(jsonGenesis.Accounts, Account{

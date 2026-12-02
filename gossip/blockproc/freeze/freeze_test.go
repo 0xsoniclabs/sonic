@@ -94,6 +94,17 @@ func TestRegistryChecker_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContra
 	}
 }
 
+func TestRegistryChecker_IsFrozen_FreezesRegistryImplementations(t *testing.T) {
+	for _, addr := range []common.Address{
+		subsidies.GetImplementationAddress(),
+		priorities.GetImplementationAddress(),
+		registry.GetImplementationAddress(),
+	} {
+		db := registryState{registry.GetFrozenSlot(addr): common.Hash{31: 1}}
+		require.True(t, NewRegistryChecker(true, db).IsFrozen(addr))
+	}
+}
+
 func TestRegistryChecker_IsOptedOut_ReadsRegistry(t *testing.T) {
 	token, other := common.Address{0x71}, common.Address{0x70}
 	db := registryState{registry.GetOptedOutSlot(token): {31: 1}}
