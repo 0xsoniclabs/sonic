@@ -39,6 +39,12 @@ func GetCode() []byte {
 	return bytes.Clone(registryCode)
 }
 
+// GetImplementationAddress returns the address of the PriorityRegistry
+// implementation the proxy delegates to in fake genesis.
+func GetImplementationAddress() common.Address {
+	return common.Address{1, 2, 3, 4, 5, 6, 8}
+}
+
 // GetPriorityFunctionSelector is the function selector of the `getPriority`
 // function in the PriorityRegistry contract:
 // getPriority(address,address,uint256,uint256,bytes,uint256).
