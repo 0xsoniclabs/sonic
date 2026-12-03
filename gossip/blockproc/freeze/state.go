@@ -72,8 +72,8 @@ func (s *StateDB) SubBalance(addr common.Address, amount *uint256.Int, reason tr
 }
 
 // --- non-native token transfers ---
-// AddLog tracks ERC-20, ERC-721 and ERC-1155 transfer events naming a frozen
-// account.
+// AddLog tracks ERC-20, ERC-721 and ERC-1155 transfer events from or to a
+// frozen account.
 
 func (s *StateDB) AddLog(log *types.Log) {
 	if isFrozenTokenLog(s.checker, log) {
@@ -89,20 +89,20 @@ var (
 )
 
 // isFrozenTokenLog reports whether log is a standard ERC-20, ERC-721 or
-// ERC-1155 transfer event naming a frozen account, emitted by a token not
-// opted out.
+// ERC-1155 transfer event from or to a frozen account, emitted by a token not
+// opted out. An ERC-1155 operator is not checked.
 func isFrozenTokenLog(checker Checker, log *types.Log) bool {
 	var addresses []common.Hash
 	switch topics := log.Topics; {
-	// ERC-20: indexed topics = [event signature, address1, address2]
+	// ERC-20: indexed topics = [event signature, from, to]
 	case len(topics) == 3 && topics[0] == transferTopic:
 		addresses = topics[1:]
-	// ERC-721: indexed topics = [event signature, address1, address2, token id]
+	// ERC-721: indexed topics = [event signature, from, to, token id]
 	case len(topics) == 4 && topics[0] == transferTopic:
 		addresses = topics[1:3]
-	// ERC-1155: indexed topics = [event signature, address1, address2, address3]
+	// ERC-1155: indexed topics = [event signature, operator, from, to]
 	case len(topics) == 4 && (topics[0] == transferSingleTopic || topics[0] == transferBatchTopic):
-		addresses = topics[1:]
+		addresses = topics[2:]
 	default:
 		return false
 	}

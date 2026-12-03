@@ -2,8 +2,9 @@
 pragma solidity ^0.8.20;
 
 // A minimal ERC-20 token, https://eips.ethereum.org/EIPS/eip-20
-// The entire supply is created for the deployer. The total supply is the sum
-// of the balances of all holders, so that it reflects every balance update.
+// The initial supply is created for the deployer; anyone can mint more.
+// The total supply is the sum of the balances of all holders, so that it
+// reflects every balance update.
 contract ERC20 {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
@@ -28,6 +29,13 @@ contract ERC20 {
     function transfer(address to, uint256 value) external returns (bool) {
         _transfer(msg.sender, to, value);
         return true;
+    }
+
+    // mint creates value new tokens for to, callable by anyone.
+    function mint(address to, uint256 value) external {
+        balanceOf[to] += value;
+        _addHolder(to);
+        emit Transfer(address(0), to, value);
     }
 
     function approve(address spender, uint256 value) external returns (bool) {
