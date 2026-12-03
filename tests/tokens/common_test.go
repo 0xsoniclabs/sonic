@@ -199,6 +199,7 @@ var (
 	erc165InterfaceId  = [4]byte{0x01, 0xff, 0xc9, 0xa7}
 	erc721InterfaceId  = [4]byte{0x80, 0xac, 0x58, 0xcd}
 	erc1155InterfaceId = [4]byte{0xd9, 0xb6, 0x7a, 0x26}
+	erc6909InterfaceId = [4]byte{0x0f, 0x63, 0x2f, 0xb3}
 )
 
 // checkSupportedInterfaces checks supportsInterface for the given interface
