@@ -46,6 +46,34 @@ type EVMModule struct {
 	// overrideInterpreter, if not nil, replaces the interpreter factory of the VM
 	// configuration of the network rules.
 	overrideInterpreter vm.InterpreterFactory
+
+	// foreignEnvAt, if not nil, supplies the block environment of a chain Sonic
+	// did not produce; see NewForForeignChain.
+	foreignEnvAt func(idx.Block) *ForeignBlockEnv
+}
+
+// ForeignBlockEnv is the block environment of a recorded block of a chain that
+// Sonic did not produce, e.g. an Ethereum test chain. It replaces every part of
+// the environment Sonic would otherwise derive from its own rules.
+type ForeignBlockEnv struct {
+	// EvmChainConfig is the recorded chain's config, which selects its forks.
+	EvmChainConfig *params.ChainConfig
+	Coinbase       common.Address
+	// BaseFee is taken as recorded; nil means the block has no base fee.
+	BaseFee     *big.Int
+	BlobBaseFee *big.Int
+	GasLimit    uint64
+	// Difficulty is what the DIFFICULTY opcode reports; zero marks the block as
+	// post-merge.
+	Difficulty *big.Int
+}
+
+// NewForForeignChain creates an EVM module replaying the blocks of a chain that
+// Sonic did not produce. envAt returns the recorded environment of a block. The
+// blocks run under the Ethereum reference VM semantics (see
+// opera.GetEthereumVmConfig). It must not be used by a Sonic node.
+func NewForForeignChain(envAt func(idx.Block) *ForeignBlockEnv) *EVMModule {
+	return &EVMModule{forReplay: true, foreignEnvAt: envAt}
 }
 
 // New creates an EVM module for head state processing.
@@ -74,7 +102,19 @@ func (p *EVMModule) Start(
 ) blockproc.EVMProcessor {
 	var prevBlockHash common.Hash
 	var baseFee *big.Int
-	if blockNumber == 0 {
+	var foreignEnv *ForeignBlockEnv
+	if p.foreignEnvAt != nil {
+		foreignEnv = p.foreignEnvAt(blockNumber)
+		if foreignEnv.EvmChainConfig != nil {
+			evmCfg = foreignEnv.EvmChainConfig
+		}
+	}
+	if foreignEnv != nil {
+		baseFee = foreignEnv.BaseFee
+		if blockNumber != 0 {
+			prevBlockHash = reader.Header(common.Hash{}, uint64(blockNumber-1)).Hash
+		}
+	} else if blockNumber == 0 {
 		baseFee = gasprice.GetInitialBaseFee(rules.Economy)
 	} else {
 		header := reader.Header(common.Hash{}, uint64(blockNumber-1))
@@ -106,6 +146,7 @@ func (p *EVMModule) Start(
 		metrics:             metrics,
 		forReplay:           p.forReplay,
 		overrideInterpreter: p.overrideInterpreter,
+		foreignEnv:          foreignEnv,
 	}
 }
 
@@ -140,6 +181,10 @@ type OperaEVMProcessor struct {
 	// overrideInterpreter, if not nil, replaces the interpreter factory of the VM
 	// configuration of the network rules.
 	overrideInterpreter vm.InterpreterFactory
+
+	// foreignEnv is the recorded environment of a block of a foreign chain. It
+	// is nil for Sonic blocks.
+	foreignEnv *ForeignBlockEnv
 }
 
 func (p *OperaEVMProcessor) evmBlockWith(txs types.Transactions) *evmcore.EvmBlock {
@@ -161,17 +206,30 @@ func (p *OperaEVMProcessor) evmBlockWith(txs types.Transactions) *evmcore.EvmBlo
 		withdrawalsHash = &types.EmptyWithdrawalsHash
 	}
 
-	blobBaseFee := evmcore.GetBlobBaseFee()
+	blobBaseFee := evmcore.GetBlobBaseFee().ToBig()
+	coinbase := evmcore.GetCoinbase()
+	gasLimit := p.rules.Blocks.MaxBlockGas
+	if env := p.foreignEnv; env != nil {
+		coinbase = env.Coinbase
+		prevRandao = p.prevRandao
+		baseFee = env.BaseFee
+		if env.BlobBaseFee != nil {
+			blobBaseFee = env.BlobBaseFee
+		}
+		if env.GasLimit != 0 {
+			gasLimit = env.GasLimit
+		}
+	}
 	h := &evmcore.EvmHeader{
 		Number:          new(big.Int).SetUint64(p.blockIdx),
 		ParentHash:      p.prevBlockHash,
 		Root:            common.Hash{}, // state root is added later
 		Time:            p.blockTime,
-		Coinbase:        evmcore.GetCoinbase(),
-		GasLimit:        p.rules.Blocks.MaxBlockGas,
+		Coinbase:        coinbase,
+		GasLimit:        gasLimit,
 		GasUsed:         p.gasUsed,
 		BaseFee:         baseFee,
-		BlobBaseFee:     blobBaseFee.ToBig(),
+		BlobBaseFee:     blobBaseFee,
 		PrevRandao:      prevRandao,
 		WithdrawalsHash: withdrawalsHash,
 		Epoch:           p.epoch,
@@ -201,7 +259,17 @@ func (p *OperaEVMProcessor) Execute(txs types.Transactions, gasLimit uint64, siz
 
 	// Process txs
 	evmBlock := p.evmBlockWith(txs)
-	summary := evmProcessor.Process(evmBlock, p.statedb, p.freezeChecker, vmConfig, gasLimit, &p.gasUsed, trueTxsOffset, p.onNewLog, sizeLimit)
+	var summary evmcore.ProcessSummary
+	if env := p.foreignEnv; env != nil {
+		vmConfig = opera.GetEthereumVmConfig()
+		difficulty := new(big.Int) // copied: the block context may zero it
+		if env.Difficulty != nil {
+			difficulty.Set(env.Difficulty)
+		}
+		summary = evmProcessor.ProcessWithDifficulty(evmBlock, p.statedb, p.freezeChecker, vmConfig, gasLimit, &p.gasUsed, trueTxsOffset, p.onNewLog, difficulty, sizeLimit)
+	} else {
+		summary = evmProcessor.Process(evmBlock, p.statedb, p.freezeChecker, vmConfig, gasLimit, &p.gasUsed, trueTxsOffset, p.onNewLog, sizeLimit)
+	}
 
 	p.processedTxs = append(p.processedTxs, summary.ProcessedTransactions...)
 
@@ -283,6 +351,19 @@ type _stateProcessor interface {
 		gasUsed *uint64,
 		trueTxOffset int,
 		onNewLog func(*core_types.Log),
+		remainingSize uint64,
+	) evmcore.ProcessSummary
+
+	ProcessWithDifficulty(
+		block *evmcore.EvmBlock,
+		statedb state.StateDB,
+		freezeChecker freeze.Checker,
+		vmCfg vm.Config,
+		gasLimit uint64,
+		gasUsed *uint64,
+		trueTxOffset int,
+		onNewLog func(*core_types.Log),
+		difficulty *big.Int,
 		remainingSize uint64,
 	) evmcore.ProcessSummary
 }

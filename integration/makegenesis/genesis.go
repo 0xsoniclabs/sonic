@@ -124,6 +124,14 @@ func (b *GenesisBuilder) SetCurrentEpoch(er ier.LlrIdxFullEpochRecord) {
 	b.currentEpoch = er
 }
 
+// AddCurrentEpoch appends the current epoch record to the genesis' epoch history.
+// ExecuteGenesisTxs does this as part of sealing the genesis epoch; it is exported
+// for genesis variants that bake no transactions at all and therefore do not run
+// that step, since a genesis without any epoch record cannot be applied to a store.
+func (b *GenesisBuilder) AddCurrentEpoch() {
+	b.epochs = append(b.epochs, b.currentEpoch)
+}
+
 func (b *GenesisBuilder) TotalSupply() *big.Int {
 	return b.totalSupply.ToBig()
 }

@@ -71,6 +71,7 @@ func (s *Store) ApplyGenesis(g genesis.Genesis) (err error) {
 
 	// write blocks
 	var lastBlock ibr.LlrIdxFullBlockRecord
+	haveBlock := false
 	g.Blocks.ForEach(func(br ibr.LlrIdxFullBlockRecord) bool {
 		err = s.WriteFullBlockRecord(br)
 		if err != nil {
@@ -78,8 +79,11 @@ func (s *Store) ApplyGenesis(g genesis.Genesis) (err error) {
 			return false
 		}
 
-		if br.Idx > lastBlock.Idx {
+		// The first record seen is taken unconditionally, so that a genesis whose
+		// only block is block 0 reports that block rather than a zero record.
+		if !haveBlock || br.Idx > lastBlock.Idx {
 			lastBlock = br
+			haveBlock = true
 		}
 		return true
 	})

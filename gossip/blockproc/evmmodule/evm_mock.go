@@ -10,6 +10,7 @@
 package evmmodule
 
 import (
+	big "math/big"
 	reflect "reflect"
 
 	evmcore "github.com/0xsoniclabs/sonic/evmcore"
@@ -110,4 +111,18 @@ func (m *Mock_stateProcessor) Process(block *evmcore.EvmBlock, statedb state.Sta
 func (mr *Mock_stateProcessorMockRecorder) Process(block, statedb, freezeChecker, vmCfg, gasLimit, gasUsed, trueTxOffset, onNewLog, remainingSize any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Process", reflect.TypeOf((*Mock_stateProcessor)(nil).Process), block, statedb, freezeChecker, vmCfg, gasLimit, gasUsed, trueTxOffset, onNewLog, remainingSize)
+}
+
+// ProcessWithDifficulty mocks base method.
+func (m *Mock_stateProcessor) ProcessWithDifficulty(block *evmcore.EvmBlock, statedb state.StateDB, freezeChecker freeze.Checker, vmCfg vm.Config, gasLimit uint64, gasUsed *uint64, trueTxOffset int, onNewLog func(*core_types.Log), difficulty *big.Int, remainingSize uint64) evmcore.ProcessSummary {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ProcessWithDifficulty", block, statedb, freezeChecker, vmCfg, gasLimit, gasUsed, trueTxOffset, onNewLog, difficulty, remainingSize)
+	ret0, _ := ret[0].(evmcore.ProcessSummary)
+	return ret0
+}
+
+// ProcessWithDifficulty indicates an expected call of ProcessWithDifficulty.
+func (mr *Mock_stateProcessorMockRecorder) ProcessWithDifficulty(block, statedb, freezeChecker, vmCfg, gasLimit, gasUsed, trueTxOffset, onNewLog, difficulty, remainingSize any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ProcessWithDifficulty", reflect.TypeOf((*Mock_stateProcessor)(nil).ProcessWithDifficulty), block, statedb, freezeChecker, vmCfg, gasLimit, gasUsed, trueTxOffset, onNewLog, difficulty, remainingSize)
 }

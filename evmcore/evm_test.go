@@ -227,7 +227,13 @@ func TestNewEVMBlockContextWithDifficulty_UsesHeaderParametersIfDefinedOrSonicDe
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			ctx := NewEVMBlockContextWithDifficulty(test.header, nil, test.author, test.difficulty)
+			// The block context zeroes the difficulty it is given, so each case
+			// gets its own copy to keep the shared value intact.
+			var difficulty *big.Int
+			if test.difficulty != nil {
+				difficulty = new(big.Int).Set(test.difficulty)
+			}
+			ctx := NewEVMBlockContextWithDifficulty(test.header, nil, test.author, difficulty)
 			test.expectation(t, ctx)
 		})
 	}

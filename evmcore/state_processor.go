@@ -1093,6 +1093,13 @@ func applyTransaction(
 	// replicate the code for computing effective gas prices.
 	receipt.EffectiveGasPrice = msg.GasPrice.ToBig()
 
+	// A blob transaction's receipt records what its blobs cost. Sonic does not
+	// accept blob transactions, but a replayed foreign chain may contain them.
+	if tx.Type() == types.BlobTxType {
+		receipt.BlobGasUsed = uint64(len(tx.BlobHashes()) * params.BlobTxBlobGasPerBlob)
+		receipt.BlobGasPrice = evm.Context.BlobBaseFee
+	}
+
 	return receipt, result.UsedGas, nil
 }
 

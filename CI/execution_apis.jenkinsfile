@@ -1,0 +1,73 @@
+// Copyright 2026 Sonic Operations Ltd
+// This file is part of the Sonic Client
+//
+// Sonic is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Sonic is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with Sonic. If not, see <http://www.gnu.org/licenses/>.
+
+// Runs Sonic's RPC against the Ethereum execution-apis test vectors
+// (tests/execution_apis) once a day. By default it uses the pinned version in
+// tests/execution_apis/EXECUTION_APIS_REF, so a red build means Sonic changed.
+// Set ExecutionApisRef to origin/main (or any commit) to see what an update of
+// the pinned version would bring.
+pipeline {
+    agent {
+        dockerfile {
+            filename 'CI/Dockerfile.jenkins'
+        }
+    }
+
+    options {
+        timestamps()
+        timeout(time: 1, unit: 'HOURS')
+        disableConcurrentBuilds()
+    }
+
+    triggers {
+        cron('@daily')
+    }
+
+    environment {
+        GOCACHE = "${env.WORKSPACE}/.gocache"
+    }
+
+    parameters {
+        string(
+            name: 'ExecutionApisRef',
+            defaultValue: '',
+            description: 'execution-apis commit, tag or origin/<branch> to test against. ' +
+                'Empty - which is what the daily run leaves it - means the pinned version.'
+        )
+    }
+
+    stages {
+        stage('execution-apis') {
+            steps {
+                script {
+                    def ref = params.ExecutionApisRef ? "EXECUTION_APIS_REF=${params.ExecutionApisRef}" : ''
+                    // bash with pipefail, so that tee does not hide a failing run.
+                    sh """#!/bin/bash
+                        set -o pipefail
+                        mkdir -p build
+                        make execution-apis-test ${ref} 2>&1 | tee build/execution-apis.log
+                    """
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: 'build/execution-apis.log', allowEmptyArchive: true
+        }
+    }
+}

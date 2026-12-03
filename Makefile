@@ -51,6 +51,30 @@ sonic-image:
 test:
 	go test --timeout 30m -failfast ./...
 
+# Ethereum execution-apis conformance suite (tests/execution_apis).
+#   make execution-apis-test                            run against the pinned version
+#   make execution-apis-test EXECUTION_APIS_REF=origin/main   try the latest version
+# To run against a checkout of your own:
+#   EXECUTION_APIS_DIR=/path/to/execution-apis go test ./tests/execution_apis/
+EXECUTION_APIS_REPO ?= https://github.com/ethereum/execution-apis.git
+EXECUTION_APIS_REF  ?= $(shell cat tests/execution_apis/EXECUTION_APIS_REF)
+EXECUTION_APIS_DIR  ?= $(CURDIR)/build/execution-apis
+
+.PHONY: execution-apis execution-apis-test
+execution-apis:
+	@if [ ! -d "$(EXECUTION_APIS_DIR)/.git" ]; then \
+		git clone --quiet "$(EXECUTION_APIS_REPO)" "$(EXECUTION_APIS_DIR)"; \
+	fi
+	git -C "$(EXECUTION_APIS_DIR)" fetch --quiet origin
+	git -C "$(EXECUTION_APIS_DIR)" checkout --quiet --detach "$(EXECUTION_APIS_REF)"
+	@# Only specgen is needed to build openrpc.json; the other tools of the
+	@# repository need not compile with this Go version, so their step is skipped.
+	cd "$(EXECUTION_APIS_DIR)/tools" && go build -o specgen ./cmd/specgen
+	$(MAKE) -C "$(EXECUTION_APIS_DIR)" -o tools build
+
+execution-apis-test: execution-apis
+	EXECUTION_APIS_DIR="$(EXECUTION_APIS_DIR)" go test -count=1 -timeout 30m -v ./tests/execution_apis/
+
 .PHONY: coverage
 coverage:
 	@mkdir -p build ;\

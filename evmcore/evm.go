@@ -71,7 +71,10 @@ func NewEVMBlockContextWithDifficulty(
 		baseFee = new(big.Int).Set(header.BaseFee)
 	}
 
-	if header.PrevRandao.Cmp(common.Hash{}) != 0 {
+	// A zero difficulty is the canonical post-merge encoding of a foreign
+	// chain, whose post-merge blocks may carry a zero prevRandao. Sonic always
+	// passes a non-zero difficulty, so its behavior is unaffected.
+	if header.PrevRandao.Cmp(common.Hash{}) != 0 || (difficulty != nil && difficulty.Sign() == 0) {
 		random = &header.PrevRandao
 		// Difficulty must be set to 0 when PREVRANDAO is enabled.
 		difficulty.SetUint64(0)

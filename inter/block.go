@@ -242,6 +242,12 @@ func (b *BlockBuilder) WithGasUsed(gasUsed uint64) *BlockBuilder {
 }
 
 func (b *BlockBuilder) WithBaseFee(baseFee *big.Int) *BlockBuilder {
+	// A nil base fee is what a pre-London block has. Sonic blocks always have
+	// one, but a replayed foreign block may not.
+	if baseFee == nil {
+		b.block.BaseFee = nil
+		return b
+	}
 	b.block.BaseFee = new(big.Int).Set(baseFee)
 	return b
 }

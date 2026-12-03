@@ -66,6 +66,20 @@ var sonicVmConfig = func() vm.Config {
 	}
 }()
 
+// GetEthereumVmConfig returns a VM configuration that follows the Ethereum
+// reference semantics rather than Sonic's: without the excess-gas charge, the
+// ignored gas fee cap, the tolerated insufficient balance and the skipped tip
+// payment to the coinbase, and with the reference interpreter. It exists to
+// replay chains Sonic did not produce, and must not be used to process blocks
+// of a Sonic chain.
+func GetEthereumVmConfig() vm.Config {
+	interpreter := func(evm *vm.EVM) vm.Interpreter { return vm.NewEvmInterpreter(evm) }
+	return vm.Config{
+		Interpreter:           interpreter,
+		InterpreterForTracing: interpreter,
+	}
+}
+
 // GetVmConfig returns the VM configuration to be used for processing
 // transactions under the given network rules.
 func GetVmConfig(rules Rules) vm.Config {

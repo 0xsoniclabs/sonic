@@ -17,14 +17,19 @@
 package rpctest
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
+	"time"
 
+	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -147,6 +152,65 @@ func Test_FakeBackend_MultipleUpgrades(t *testing.T) {
 	require.False(t, be.ChainConfig(0).IsPrague(big.NewInt(10), 0))
 }
 
+func Test_FakeBackend_GetEVM_UsesSonicVmSemanticsByDefault(t *testing.T) {
+	be := NewBackendBuilder(t).
+		WithUpgrade(0, opera.GetSonicUpgrades()).
+		Build()
+
+	// The configuration the ethapi handlers derive from the network rules is
+	// passed through untouched.
+	sonicCfg := opera.GetVmConfig(opera.FakeNetRules(opera.GetSonicUpgrades()))
+
+	evm, _, err := be.GetEVM(t.Context(), nil, be.CurrentBlock().Header(), &sonicCfg, nil)
+	require.NoError(t, err)
+	require.Equal(t,
+		fmt.Sprintf("%+v", sonicCfg),
+		fmt.Sprintf("%+v", evm.Config),
+	)
+	require.True(t, evm.Config.ChargeExcessGas)
+}
+
+func Test_FakeBackend_GetEVM_CanUseEthereumVmSemantics(t *testing.T) {
+	be := NewBackendBuilder(t).
+		WithUpgrade(0, opera.GetSonicUpgrades()).
+		WithEthereumVmSemantics().
+		Build()
+
+	// The RPC handlers hand a configuration derived from the network rules, which
+	// is Sonic's, to GetEVM. The Ethereum semantics must win over it.
+	sonicCfg := opera.GetVmConfig(opera.FakeNetRules(opera.GetSonicUpgrades()))
+	require.True(t, sonicCfg.ChargeExcessGas, "test would be vacuous otherwise")
+
+	evm, _, err := be.GetEVM(t.Context(), nil, be.CurrentBlock().Header(), &sonicCfg, nil)
+	require.NoError(t, err)
+
+	reference := opera.GetEthereumVmConfig()
+	require.Equal(t,
+		fmt.Sprintf("%+v", reference),
+		fmt.Sprintf("%+v", evm.Config),
+	)
+}
+
+func Test_FakeBackend_GetEVM_EthereumVmSemanticsKeepTheCallersTracingOptions(t *testing.T) {
+	be := NewBackendBuilder(t).
+		WithUpgrade(0, opera.GetSonicUpgrades()).
+		WithEthereumVmSemantics().
+		Build()
+
+	// Tracer and NoBaseFee are what the ethapi handlers set on the configuration
+	// they obtained from the rules; switching the semantics must not drop them.
+	hooks := &tracing.Hooks{}
+	cfg := opera.GetVmConfig(opera.FakeNetRules(opera.GetSonicUpgrades()))
+	cfg.Tracer = hooks
+	cfg.NoBaseFee = true
+
+	evm, _, err := be.GetEVM(t.Context(), nil, be.CurrentBlock().Header(), &cfg, nil)
+	require.NoError(t, err)
+	require.Same(t, hooks, evm.Config.Tracer)
+	require.True(t, evm.Config.NoBaseFee)
+	require.False(t, evm.Config.ChargeExcessGas)
+}
+
 func Test_FakeBackend_GetNetworkRules(t *testing.T) {
 	be := NewBackendBuilder(t).
 		WithUpgrade(0, opera.GetSonicUpgrades()).
@@ -217,10 +281,10 @@ func Test_FakeBackend_BlockByNumber(t *testing.T) {
 		Build()
 
 	tests := []struct {
-		name          string
-		blockNumber   rpc.BlockNumber
-		expected      uint64
-		errorContains string
+		name        string
+		blockNumber rpc.BlockNumber
+		expected    uint64
+		notFound    bool
 	}{
 		{name: "Latest block", blockNumber: rpc.LatestBlockNumber, expected: 3},
 		{name: "Pending block", blockNumber: rpc.PendingBlockNumber, expected: 3},
@@ -230,16 +294,18 @@ func Test_FakeBackend_BlockByNumber(t *testing.T) {
 		{name: "Specific block number", blockNumber: 1, expected: 1},
 		{name: "Specific block number", blockNumber: 2, expected: 2},
 		{name: "Specific block number", blockNumber: 3, expected: 3},
-		{name: "Non-existent block number", blockNumber: 4, errorContains: "block number not found"},
-		{name: "Negative block number", blockNumber: -10, errorContains: "block number not found"},
+		{name: "Non-existent block number", blockNumber: 4, notFound: true},
+		{name: "Negative block number", blockNumber: -10, notFound: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			block, err := be.BlockByNumber(t.Context(), tt.blockNumber)
-			if tt.errorContains != "" {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tt.errorContains)
+			if tt.notFound {
+				// An unknown block is reported as a nil block without an error,
+				// which the RPC layer renders as a null result.
+				require.NoError(t, err)
+				require.Nil(t, block)
 				return
 			}
 			require.NoError(t, err)
@@ -296,20 +362,21 @@ func Test_FakeBackend_GetReceiptsByNumber(t *testing.T) {
 		name          string
 		blockNumber   rpc.BlockNumber
 		expectedCount int
-		errorContains string
+		notFound      bool
 	}{
 		{name: "Receipts for block 1", blockNumber: 1, expectedCount: 2},
 		{name: "Receipts for block 2", blockNumber: 2, expectedCount: 1},
-		{name: "Non-existent block number", blockNumber: 3, errorContains: "block number not found"},
-		{name: "Negative block number", blockNumber: -10, errorContains: "block number not found"},
+		{name: "Non-existent block number", blockNumber: 3, notFound: true},
+		{name: "Negative block number", blockNumber: -10, notFound: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			receipts, err := be.GetReceiptsByNumber(t.Context(), tt.blockNumber)
-			if tt.errorContains != "" {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tt.errorContains)
+			if tt.notFound {
+				// An unknown block yields no receipts and no error.
+				require.NoError(t, err)
+				require.Nil(t, receipts)
 				return
 			}
 			require.NoError(t, err)
@@ -381,10 +448,10 @@ func Test_FakeBackend_HeaderByNumber(t *testing.T) {
 		Build()
 
 	tests := []struct {
-		name          string
-		blockNumber   rpc.BlockNumber
-		expected      uint64
-		errorContains string
+		name        string
+		blockNumber rpc.BlockNumber
+		expected    uint64
+		notFound    bool
 	}{
 		{name: "Latest block", blockNumber: rpc.LatestBlockNumber, expected: 3},
 		{name: "Pending block", blockNumber: rpc.PendingBlockNumber, expected: 3},
@@ -394,16 +461,17 @@ func Test_FakeBackend_HeaderByNumber(t *testing.T) {
 		{name: "Specific block number", blockNumber: 1, expected: 1},
 		{name: "Specific block number", blockNumber: 2, expected: 2},
 		{name: "Specific block number", blockNumber: 3, expected: 3},
-		{name: "Non-existent block number", blockNumber: 4, errorContains: "block number not found"},
-		{name: "Negative block number", blockNumber: -10, errorContains: "block number not found"},
+		{name: "Non-existent block number", blockNumber: 4, notFound: true},
+		{name: "Negative block number", blockNumber: -10, notFound: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			header, err := be.HeaderByNumber(t.Context(), tt.blockNumber)
-			if tt.errorContains != "" {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tt.errorContains)
+			if tt.notFound {
+				// An unknown block is reported as a nil header without an error.
+				require.NoError(t, err)
+				require.Nil(t, header)
 				return
 			}
 			require.NoError(t, err)
@@ -449,9 +517,136 @@ func Test_ToEvmHeader_BaseFee_included(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			evmHeader := ToEvmHeader(tt.block)
+			evmHeader := ToEvmHeader(tt.block, opera.FakeNetRules(opera.GetBrioUpgrades()))
 			require.NotNil(t, evmHeader)
 			require.Equal(t, tt.expectedBaseFee, evmHeader.BaseFee)
 		})
 	}
+}
+
+func Test_RulesFromChainConfig_RejectsNilConfig(t *testing.T) {
+	_, err := UpgradesFromChainConfigAndHistory(nil, nil)
+	require.ErrorContains(t, err, "chain config is nil")
+}
+
+func Test_RulesFromChainConfig_RejectsNilChainID(t *testing.T) {
+	_, err := UpgradesFromChainConfigAndHistory(&params.ChainConfig{}, nil)
+	require.ErrorContains(t, err, "chain config chain ID is nil")
+}
+
+func Test_RulesFromChainConfig_MapsHardForksToUpgrades(t *testing.T) {
+	timestampInThePast := uint64(0)
+	cfg := &params.ChainConfig{
+		ChainID:     big.NewInt(1337),
+		BerlinBlock: big.NewInt(0),
+		LondonBlock: big.NewInt(0),
+		CancunTime:  &timestampInThePast,
+		PragueTime:  &timestampInThePast,
+		OsakaTime:   &timestampInThePast,
+	}
+
+	rules, err := UpgradesFromChainConfigAndHistory(cfg, nil)
+	require.NoError(t, err)
+
+	up, ok := rules[0]
+	require.True(t, ok)
+	require.True(t, up.Berlin)
+	require.True(t, up.London)
+	require.True(t, up.Sonic)
+	require.False(t, up.Allegro)
+	require.False(t, up.Brio)
+	require.False(t, up.Llr)
+}
+
+func Test_NewBackendBuilder_ReportsRulesDerivedFromChainConfigUpgrades(t *testing.T) {
+	timestampInThePast := uint64(0)
+	cfg := &params.ChainConfig{
+		ChainID:     big.NewInt(10),
+		BerlinBlock: big.NewInt(0),
+		LondonBlock: big.NewInt(0),
+		CancunTime:  &timestampInThePast,
+		PragueTime:  &timestampInThePast,
+		OsakaTime:   nil,
+	}
+
+	upgrades, err := UpgradesFromChainConfigAndHistory(cfg, nil)
+	require.NoError(t, err)
+
+	builder := NewBackendBuilder(t)
+	for height, upgrade := range upgrades {
+		builder = builder.WithUpgrade(height, upgrade)
+	}
+	backend := builder.Build()
+
+	rules, err := backend.GetNetworkRules(t.Context(), 0)
+	require.NoError(t, err)
+	require.True(t, rules.Upgrades.Sonic)
+	require.False(t, rules.Upgrades.Allegro)
+	require.False(t, rules.Upgrades.Brio)
+}
+
+func Test_UpgradesAt_ResolvesTheGreatestHeightNotAboveTheRequestedOne(t *testing.T) {
+	upgrades := map[idx.Block]opera.Upgrades{
+		0:  {Berlin: true},
+		10: {Berlin: true, London: true},
+	}
+
+	_, ok := UpgradesAt(nil, 0)
+	require.False(t, ok, "an empty history has no upgrades")
+
+	at5, ok := UpgradesAt(upgrades, 5)
+	require.True(t, ok)
+	require.False(t, at5.London)
+
+	at10, ok := UpgradesAt(upgrades, 10)
+	require.True(t, ok)
+	require.True(t, at10.London)
+
+	at11, ok := UpgradesAt(upgrades, 11)
+	require.True(t, ok)
+	require.True(t, at11.London)
+}
+
+func Test_FakeBackend_Progress_ReportsHeadBlockAtWallClockTime(t *testing.T) {
+	headHash := common.HexToHash("0xbeef")
+	backend := NewBackendBuilder(t).WithBlockHistory([]Block{
+		{Number: 1, Hash: common.HexToHash("0xabc")},
+		{Number: 2, Hash: headHash},
+	}).Build()
+
+	before := time.Now()
+	progress := backend.Progress()
+
+	require.EqualValues(t, 2, progress.CurrentBlock)
+	require.Equal(t, headHash[:], progress.CurrentBlockHash[:])
+	require.EqualValues(t, 2, progress.HighestBlock)
+
+	// The reported block time is the wall-clock time, marking the backend as a
+	// fully synced node regardless of the timestamps of the served blocks.
+	require.False(t, progress.CurrentBlockTime.Time().Before(before))
+	require.False(t, progress.CurrentBlockTime.Time().After(time.Now()))
+}
+
+func Test_FakeBackend_Syncing_ReportsSynced(t *testing.T) {
+	backend := NewBackendBuilder(t).Build()
+	api := ethapi.NewPublicEthereumAPI(backend)
+
+	syncing, err := api.Syncing()
+	require.NoError(t, err)
+	require.Equal(t, false, syncing)
+}
+
+func Test_FakeBackend_GetUpgradeHeights_ReportsUpgradesInAscendingHeightOrder(t *testing.T) {
+	backend := NewBackendBuilder(t).
+		WithUpgrade(10, opera.GetSonicUpgrades()).
+		WithUpgrade(0, opera.GetAllegroUpgrades()).
+		WithUpgrade(5, opera.GetBrioUpgrades()).
+		Build()
+
+	heights := backend.GetUpgradeHeights()
+	require.Len(t, heights, 3)
+	require.EqualValues(t, 0, heights[0].Height)
+	require.EqualValues(t, 5, heights[1].Height)
+	require.EqualValues(t, 10, heights[2].Height)
+	require.Equal(t, opera.GetBrioUpgrades(), heights[1].Upgrades)
 }
