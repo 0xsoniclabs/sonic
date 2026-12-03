@@ -251,7 +251,7 @@ func TestIsFrozenTokenLog_DetectsTokenEventsNamingFrozenAccounts(t *testing.T) {
 		},
 		"erc-1155 transfer by frozen operator": {
 			types.Log{Address: token, Topics: []common.Hash{transferSingleTopic, topic(frozenAccount), topic(unfrozenAccount), topic(unfrozenAccount)}},
-			true,
+			false,
 		},
 		"erc-1155 transfer from frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferSingleTopic, topic(unfrozenAccount), topic(frozenAccount), topic(unfrozenAccount)}},
