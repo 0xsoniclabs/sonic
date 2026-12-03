@@ -172,17 +172,14 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, s.b)
-	if err != nil {
-		return nil, err
-	}
 	var txIndex uint
+	var txIndexArg *hexutil.Uint
 	if config != nil && config.TxIndex != nil {
+		txIndexArg = config.TxIndex
 		txIndex = uint(*config.TxIndex)
 	}
 
-	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), s.b)
+	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, txIndexArg)
 	if err != nil {
 		return nil, err
 	}
@@ -617,19 +614,20 @@ func (r *CallRequest) UnmarshalJSON(data []byte) error {
 
 // CallMany - trace_callMany executes multiple call traces on top of the same block.
 // Call n is executed on top of the state produced by all previous calls n-1, so state
-// changes accumulate across the list. The optional config allows state overrides to be
-// applied once to the base state before any call is executed.
+// changes accumulate across the list. The base state is the state after the block,
+// or, if the config sets a transaction index, the state before that transaction of
+// the block. The optional config allows state overrides to be applied once to the
+// base state before any call is executed.
 func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig) ([]*txtrace.TraceCallResult, error) {
 	defer func(start time.Time) {
 		log.Debug("Executing trace_callMany call finished", "numCalls", len(calls), "runtime", time.Since(start))
 	}(time.Now())
 
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, s.b)
-	if err != nil {
-		return nil, err
+	var txIndex *hexutil.Uint
+	if config != nil {
+		txIndex = config.TxIndex
 	}
-
-	_, statedb, err := stateAtTransaction(ctx, block, 0, s.b)
+	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, txIndex)
 	if err != nil {
 		return nil, err
 	}
