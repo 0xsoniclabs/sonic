@@ -1535,6 +1535,25 @@ func TestStateAtTransaction_IndexOutOfRange_IsRejected(t *testing.T) {
 	require.ErrorContains(t, err, "out of range")
 }
 
+func TestTraceCallConfig_TxIndexAndFirstTxPosition(t *testing.T) {
+	index := hexutil.Uint(3)
+	tests := map[string]struct {
+		config       *TraceCallConfig
+		wantIndex    *hexutil.Uint
+		wantPosition uint64
+	}{
+		"nil config":     {config: nil, wantIndex: nil, wantPosition: 0},
+		"index not set":  {config: &TraceCallConfig{}, wantIndex: nil, wantPosition: 0},
+		"index set to 3": {config: &TraceCallConfig{TxIndex: &index}, wantIndex: &index, wantPosition: 3},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.wantIndex, test.config.txIndex())
+			require.Equal(t, test.wantPosition, test.config.firstTxPosition())
+		})
+	}
+}
+
 func TestStateForTraceCall_WithoutTxIndex_UsesStateAfterBlock(t *testing.T) {
 	selectors := map[string]rpc.BlockNumberOrHash{
 		"latest": rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber),
