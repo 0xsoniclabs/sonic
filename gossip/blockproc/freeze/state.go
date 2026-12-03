@@ -17,7 +17,7 @@
 package freeze
 
 import (
-	"slices"
+	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -27,30 +27,30 @@ import (
 	"github.com/holiman/uint256"
 )
 
-// StateDB wraps the state an EVM runs on and tracks whether a frozen
-// account's funds moved. Moves in reverted snapshots do not count.
+// StateDB wraps the state an EVM runs on and records the first move of a
+// frozen account's funds. Moves in reverted snapshots do not count.
 type StateDB struct {
 	vm.StateDB
-	checker       Checker
-	frozenMoved   bool
-	frozenMovedAt map[int]bool // frozenMoved when each snapshot was taken
+	checker      Checker
+	frozenMove   string         // describes the first frozen move, empty if none
+	frozenMoveAt map[int]string // frozenMove when each snapshot was taken
 }
 
 // Wrap returns db with the frozen-move tracking used by the freeze, asking
 // checker for the freeze status of addresses.
 func Wrap(db vm.StateDB, checker Checker) *StateDB {
-	return &StateDB{StateDB: db, checker: checker, frozenMovedAt: map[int]bool{}}
+	return &StateDB{StateDB: db, checker: checker, frozenMoveAt: map[int]string{}}
 }
 
 func (s *StateDB) Snapshot() int {
 	id := s.StateDB.Snapshot()
-	s.frozenMovedAt[id] = s.frozenMoved
+	s.frozenMoveAt[id] = s.frozenMove
 	return id
 }
 
 func (s *StateDB) RevertToSnapshot(id int) {
 	s.StateDB.RevertToSnapshot(id)
-	s.frozenMoved = s.frozenMovedAt[id]
+	s.frozenMove = s.frozenMoveAt[id]
 }
 
 // --- native token transfers ---
@@ -58,15 +58,15 @@ func (s *StateDB) RevertToSnapshot(id int) {
 // account.
 
 func (s *StateDB) AddBalance(addr common.Address, amount *uint256.Int, reason tracing.BalanceChangeReason) uint256.Int {
-	if !amount.IsZero() && s.checker.IsFrozen(addr) {
-		s.frozenMoved = true
+	if !amount.IsZero() && s.checker.IsFrozen(addr) && s.frozenMove == "" {
+		s.frozenMove = fmt.Sprintf("%v cannot move S", addr)
 	}
 	return s.StateDB.AddBalance(addr, amount, reason)
 }
 
 func (s *StateDB) SubBalance(addr common.Address, amount *uint256.Int, reason tracing.BalanceChangeReason) uint256.Int {
-	if !amount.IsZero() && s.checker.IsFrozen(addr) {
-		s.frozenMoved = true
+	if !amount.IsZero() && s.checker.IsFrozen(addr) && s.frozenMove == "" {
+		s.frozenMove = fmt.Sprintf("%v cannot move S", addr)
 	}
 	return s.StateDB.SubBalance(addr, amount, reason)
 }
@@ -76,8 +76,8 @@ func (s *StateDB) SubBalance(addr common.Address, amount *uint256.Int, reason tr
 // frozen account.
 
 func (s *StateDB) AddLog(log *types.Log) {
-	if isFrozenTokenLog(s.checker, log) {
-		s.frozenMoved = true
+	if move := frozenTokenMove(s.checker, log); move != "" && s.frozenMove == "" {
+		s.frozenMove = move
 	}
 	s.StateDB.AddLog(log)
 }
@@ -88,10 +88,11 @@ var (
 	transferBatchTopic  = crypto.Keccak256Hash([]byte("TransferBatch(address,address,address,uint256[],uint256[])"))
 )
 
-// isFrozenTokenLog reports whether log is a standard ERC-20, ERC-721 or
-// ERC-1155 transfer event from or to a frozen account, emitted by a token not
-// opted out. An ERC-1155 operator is not checked.
-func isFrozenTokenLog(checker Checker, log *types.Log) bool {
+// frozenTokenMove returns the reason a frozen token move fails if log is a
+// standard ERC-20, ERC-721 or ERC-1155 transfer event from or to a frozen
+// account, emitted by a token not opted out, and "" otherwise. An ERC-1155
+// operator is not checked.
+func frozenTokenMove(checker Checker, log *types.Log) string {
 	var addresses []common.Hash
 	switch topics := log.Topics; {
 	// ERC-20: indexed topics = [event signature, from, to]
@@ -104,15 +105,18 @@ func isFrozenTokenLog(checker Checker, log *types.Log) bool {
 	case len(topics) == 4 && (topics[0] == transferSingleTopic || topics[0] == transferBatchTopic):
 		addresses = topics[2:]
 	default:
-		return false
+		return ""
 	}
 
 	if checker.IsOptedOut(log.Address) {
-		return false
+		return ""
 	}
 
-	isFrozen := func(addr common.Hash) bool {
-		return checker.IsFrozen(common.BytesToAddress(addr.Bytes()))
+	// addresses = [from, to]
+	for _, address := range addresses {
+		if account := common.BytesToAddress(address.Bytes()); checker.IsFrozen(account) {
+			return fmt.Sprintf("%v cannot move token %v", account, log.Address)
+		}
 	}
-	return slices.ContainsFunc(addresses, isFrozen)
+	return ""
 }

@@ -244,7 +244,7 @@ func TestSimulateV1_RejectsFrozenSendersAsInvalidParams(t *testing.T) {
 
 	_, err := f.api.SimulateV1(t.Context(), opts, &f.blkNr)
 
-	require.Equal(t, &simInvalidTxError{Message: "err: account is frozen (supplied gas 1000000)", Code: errCodeInvalidParams}, err)
+	require.Equal(t, &simInvalidTxError{Message: "err: account is frozen: " + from.Hex() + " cannot send transactions (supplied gas 1000000)", Code: errCodeInvalidParams}, err)
 }
 
 func TestSimulateV1_CodeOverrideTakesPrecedenceOverStatePrecompile(t *testing.T) {
