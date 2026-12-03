@@ -265,6 +265,22 @@ func TestIsFrozenTokenLog_DetectsTokenEventsNamingFrozenAccounts(t *testing.T) {
 			types.Log{Address: token, Topics: []common.Hash{transferSingleTopic, topic(unfrozenAccount), topic(unfrozenAccount), topic(unfrozenAccount)}},
 			false,
 		},
+		"erc-6909 transfer from frozen": {
+			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(frozenAccount), topic(unfrozenAccount), {}}},
+			true,
+		},
+		"erc-6909 transfer to frozen": {
+			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(unfrozenAccount), topic(frozenAccount), {}}},
+			true,
+		},
+		"erc-6909 token id is no address": {
+			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(unfrozenAccount), topic(unfrozenAccount), topic(frozenAccount)}},
+			false,
+		},
+		"erc-6909 transfer without token id": {
+			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(frozenAccount), topic(unfrozenAccount)}},
+			false,
+		},
 		"opted-out token": {
 			types.Log{Address: optedOutToken, Topics: []common.Hash{transferTopic, topic(frozenAccount), topic(unfrozenAccount)}},
 			false,

@@ -72,8 +72,8 @@ func (s *StateDB) SubBalance(addr common.Address, amount *uint256.Int, reason tr
 }
 
 // --- non-native token transfers ---
-// AddLog tracks ERC-20, ERC-721 and ERC-1155 transfer events from or to a
-// frozen account.
+// AddLog tracks ERC-20, ERC-721, ERC-1155 and ERC-6909 transfer events from or
+// to a frozen account.
 
 func (s *StateDB) AddLog(log *types.Log) {
 	if isFrozenTokenLog(s.checker, log) {
@@ -83,14 +83,15 @@ func (s *StateDB) AddLog(log *types.Log) {
 }
 
 var (
-	transferTopic       = crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
-	transferSingleTopic = crypto.Keccak256Hash([]byte("TransferSingle(address,address,address,uint256,uint256)"))
-	transferBatchTopic  = crypto.Keccak256Hash([]byte("TransferBatch(address,address,address,uint256[],uint256[])"))
+	transferTopic        = crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	transferSingleTopic  = crypto.Keccak256Hash([]byte("TransferSingle(address,address,address,uint256,uint256)"))
+	transferBatchTopic   = crypto.Keccak256Hash([]byte("TransferBatch(address,address,address,uint256[],uint256[])"))
+	erc6909TransferTopic = crypto.Keccak256Hash([]byte("Transfer(address,address,address,uint256,uint256)"))
 )
 
-// isFrozenTokenLog reports whether log is a standard ERC-20, ERC-721 or
-// ERC-1155 transfer event from or to a frozen account, emitted by a token not
-// opted out. An ERC-1155 operator is not checked.
+// isFrozenTokenLog reports whether log is a standard ERC-20, ERC-721, ERC-1155
+// or ERC-6909 transfer event from or to a frozen account, emitted by a token
+// not opted out. An ERC-1155 operator or ERC-6909 caller is not checked.
 func isFrozenTokenLog(checker Checker, log *types.Log) bool {
 	var addresses []common.Hash
 	switch topics := log.Topics; {
@@ -103,6 +104,9 @@ func isFrozenTokenLog(checker Checker, log *types.Log) bool {
 	// ERC-1155: indexed topics = [event signature, operator, from, to]
 	case len(topics) == 4 && (topics[0] == transferSingleTopic || topics[0] == transferBatchTopic):
 		addresses = topics[2:]
+	// ERC-6909: indexed topics = [event signature, from, to, token id]
+	case len(topics) == 4 && topics[0] == erc6909TransferTopic:
+		addresses = topics[1:3]
 	default:
 		return false
 	}

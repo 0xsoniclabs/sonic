@@ -37,6 +37,7 @@ import (
 	"github.com/0xsoniclabs/sonic/tests/contracts/counter"
 	"github.com/0xsoniclabs/sonic/tests/contracts/erc1155"
 	"github.com/0xsoniclabs/sonic/tests/contracts/erc20"
+	"github.com/0xsoniclabs/sonic/tests/contracts/erc6909"
 	"github.com/0xsoniclabs/sonic/tests/contracts/erc721"
 	"github.com/0xsoniclabs/sonic/tests/contracts/payer"
 	"github.com/0xsoniclabs/sonic/tests/contracts/selfdestruct"
@@ -460,6 +461,10 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 			return erc1155.DeployErc1155(opts, backend, []*big.Int{big.NewInt(1)}, []*big.Int{big.NewInt(10)})
 		})
 		require.NoError(t, err)
+		claims, _, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *erc6909.Erc6909, error) {
+			return erc6909.DeployErc6909(opts, backend, big.NewInt(1), big.NewInt(10))
+		})
+		require.NoError(t, err)
 		one := []*big.Int{big.NewInt(1)}
 
 		cases := map[string]struct {
@@ -482,6 +487,9 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 			}},
 			"erc-1155 batch": {transfer: func(opts *bind.TransactOpts) (*types.Transaction, error) {
 				return multi.SafeBatchTransferFrom(opts, sponsor, frozen.Address(), one, one, nil)
+			}},
+			"erc-6909": {transfer: func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				return claims.Transfer(opts, frozen.Address(), big.NewInt(1), big.NewInt(1))
 			}},
 		}
 		for name, c := range cases {
@@ -523,7 +531,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
 	})
 
-	t.Run("old allowance cannot move tokens out of a frozen account", func(t *testing.T) {
+	t.Run("old ERC-20 allowance cannot move tokens out of a frozen account", func(t *testing.T) {
 		holder := tests.MakeAccountWithBalance(t, net, oneS)
 		spender := tests.MakeAccountWithBalance(t, net, oneS)
 		token, tokenAddr := deployToken(t, net)
@@ -568,7 +576,52 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, int64(100), balance.Int64())
 	})
 
-	t.Run("opted-out token is not checked", func(t *testing.T) {
+	t.Run("old ERC-6909 allowance or operator cannot move tokens out of a frozen account", func(t *testing.T) {
+		holder := tests.MakeAccountWithBalance(t, net, oneS)
+		spender := tests.MakeAccountWithBalance(t, net, oneS)
+		operator := tests.MakeAccountWithBalance(t, net, oneS)
+		id, amount := big.NewInt(1), big.NewInt(100)
+		claims, _, err := tests.DeployContract(net, func(opts *bind.TransactOpts, backend bind.ContractBackend) (common.Address, *types.Transaction, *erc6909.Erc6909, error) {
+			return erc6909.DeployErc6909(opts, backend, id, amount)
+		})
+		require.NoError(t, err)
+		// Before the freeze the holder receives tokens, grants the spender an
+		// allowance and approves the operator.
+		receipt, err := net.Apply(func(opts *bind.TransactOpts) (*types.Transaction, error) {
+			return claims.Transfer(opts, holder.Address(), id, amount)
+		})
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+		for _, grant := range []func(*bind.TransactOpts) (*types.Transaction, error){
+			func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				return claims.Approve(opts, spender.Address(), id, amount)
+			},
+			func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				return claims.SetOperator(opts, operator.Address(), true)
+			},
+		} {
+			tx, err := grant(unsentOpts(t, net, holder))
+			require.NoError(t, err)
+			receipt, err = net.Run(tx)
+			require.NoError(t, err)
+			require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+		}
+		freeze(t, net, reg, holder.Address(), true)
+
+		for _, mover := range []*tests.Account{spender, operator} {
+			tx, err := claims.TransferFrom(unsentOpts(t, net, mover), holder.Address(), mover.Address(), id, big.NewInt(10))
+			require.NoError(t, err)
+			receipt, err = net.Run(tx)
+			require.NoError(t, err)
+			require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+		}
+
+		balance, err := claims.BalanceOf(nil, holder.Address(), id)
+		require.NoError(t, err)
+		require.Equal(t, int64(100), balance.Int64())
+	})
+
+	t.Run("opted-out ERC-20 token is not checked", func(t *testing.T) {
 		token, tokenAddr := deployToken(t, net)
 		optOut(t, net, reg, tokenAddr)
 
