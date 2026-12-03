@@ -17,9 +17,9 @@
 package freeze
 
 import (
-	"bytes"
 	"errors"
-	"slices"
+	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -31,23 +31,23 @@ import (
 	"github.com/holiman/uint256"
 )
 
-// ErrFrozenAccount is returned if a message is sent by an account listed as
-// frozen in the freeze registry.
+// ErrFrozenAccount is returned, wrapped with the sender's address, if a message
+// is sent by an account listed as frozen in the freeze registry.
 var ErrFrozenAccount = errors.New("account is frozen")
 
 // frozenRevertData is the revert data of transactions failed by the freeze, the
-// encoding of Error("account is frozen").
-var frozenRevertData = func() []byte {
+// encoding of Error("account is frozen: <move>").
+func frozenRevertData(move string) []byte {
 	stringType, err := abi.NewType("string", "", nil)
 	if err != nil {
 		panic(err)
 	}
-	reason, err := abi.Arguments{{Type: stringType}}.Pack(ErrFrozenAccount.Error())
+	reason, err := abi.Arguments{{Type: stringType}}.Pack(fmt.Sprintf("%v: %s", ErrFrozenAccount, move))
 	if err != nil {
 		panic(err)
 	}
 	return append(crypto.Keccak256([]byte("Error(string)"))[:4], reason...)
-}()
+}
 
 // errFrozenRevert is the exit error of the freeze's revert for tracers. It reads
 // as vm.ErrExecutionReverted and also matches ErrFrozenAccount, which contract
@@ -65,11 +65,13 @@ func (frozenRevertError) Is(target error) bool {
 }
 
 // IsFrozenRevert reports whether result is the freeze's revert. A contract
-// reverting with "account is frozen" matches too.
+// reverting with a reason starting with "account is frozen" matches too.
 func IsFrozenRevert(result *core.ExecutionResult) bool {
-	return result != nil &&
-		result.Err == vm.ErrExecutionReverted &&
-		bytes.Equal(result.ReturnData, frozenRevertData)
+	if result == nil || result.Err != vm.ErrExecutionReverted {
+		return false
+	}
+	reason, err := abi.UnpackRevert(result.ReturnData)
+	return err == nil && strings.HasPrefix(reason, ErrFrozenAccount.Error())
 }
 
 // ApplyMessage runs msg like core.ApplyMessage. If checker is enabled, a frozen
@@ -77,7 +79,7 @@ func IsFrozenRevert(result *core.ExecutionResult) bool {
 // rolled back, EIP-7702 authorizations included, and reverts, keeping only its
 // nonce use and gas fee. That fee keeps the gas refund and pays no tip, so evm
 // must set SkipTipPaymentToCoinbase. Its result reverts with Error("account is
-// frozen"), see IsFrozenRevert.
+// frozen: <move>"), naming the first frozen move, see IsFrozenRevert.
 func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Checker) (*core.ExecutionResult, error) {
 	// before the upgrade, run msg exactly as go-ethereum does
 	if !checker.IsEnabled() {
@@ -86,7 +88,7 @@ func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Chec
 
 	// the sender is frozen, so fail immediately
 	if checker.IsFrozen(msg.From) {
-		return nil, ErrFrozenAccount
+		return nil, fmt.Errorf("%w: %v cannot send transactions", ErrFrozenAccount, msg.From)
 	}
 
 	// while msg runs, the EVM's state tracks frozen moves and its tracer sees
@@ -108,6 +110,7 @@ func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Chec
 
 	// the tx succeeded but must fail because it moves frozen funds
 	// revert all its effects, bump the nonce and charge the gas
+	revertData := frozenRevertData(state.frozenMove)
 	state.RevertToSnapshot(snapshot)
 	reason := tracing.NonceChangeEoACall
 	if msg.To == nil {
@@ -121,12 +124,12 @@ func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Chec
 		UsedGas:    result.UsedGas,
 		MaxUsedGas: result.MaxUsedGas,
 		Err:        vm.ErrExecutionReverted,
-		ReturnData: slices.Clone(frozenRevertData),
+		ReturnData: revertData,
 	}, nil
 }
 
 // withFreezeRevert returns tracer with exit hooks that report the outermost call
-// of sender's message as reverted with Error("account is frozen") and
+// of sender's message as reverted with Error("account is frozen: <move>") and
 // errFrozenRevert once state has recorded a frozen move. Other hooks still see
 // the effects ApplyMessage rolls back.
 func withFreezeRevert(tracer *tracing.Hooks, state *StateDB, sender common.Address) *tracing.Hooks {
@@ -135,7 +138,7 @@ func withFreezeRevert(tracer *tracing.Hooks, state *StateDB, sender common.Addre
 	}
 	exit := func(depth int, output []byte, reverted bool, err error) ([]byte, bool, error) {
 		if depth == 0 && violatesFreeze(state, sender) {
-			return slices.Clone(frozenRevertData), true, vm.VMErrorFromErr(errFrozenRevert)
+			return frozenRevertData(state.frozenMove), true, vm.VMErrorFromErr(errFrozenRevert)
 		}
 		return output, reverted, err
 	}
@@ -158,7 +161,7 @@ func withFreezeRevert(tracer *tracing.Hooks, state *StateDB, sender common.Addre
 // violatesFreeze reports whether sender's transaction moved frozen funds,
 // exempting internal transactions and system calls.
 func violatesFreeze(state *StateDB, sender common.Address) bool {
-	return state.frozenMoved &&
+	return state.frozenMove != "" &&
 		sender != (common.Address{}) &&
 		sender != params.SystemAddress
 }

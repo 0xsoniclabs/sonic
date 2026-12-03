@@ -33,7 +33,6 @@ import (
 	"github.com/0xsoniclabs/carmen/go/common/amount"
 	"github.com/0xsoniclabs/carmen/go/common/immutable"
 	"github.com/0xsoniclabs/carmen/go/common/witness"
-	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	freeze_registry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
 	"github.com/0xsoniclabs/sonic/gossip/gasprice"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -57,6 +56,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -1516,7 +1516,7 @@ func TestStateAtTransaction_RejectsEarlierTransactionsOfFrozenSenders(t *testing
 	backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, nil)
 
 	_, _, err = stateAtTransaction(t.Context(), newTracingTestBlock(tx, tx), 1, backend)
-	require.ErrorContains(t, err, freeze.ErrFrozenAccount.Error())
+	require.ErrorContains(t, err, "account is frozen: "+frozen.Hex()+" cannot send transactions")
 }
 
 func TestTraceBlock_Errors(t *testing.T) {
@@ -1578,7 +1578,7 @@ func TestReplayBlock_ReplaysTransactionsOfFrozenSendersAsFailed(t *testing.T) {
 	traces, err := NewPublicTxTraceAPI(backend, 10000, 10000).replayBlock(t.Context(), block, &txHash, nil)
 	require.NoError(t, err)
 	require.Len(t, *traces, 1)
-	require.Equal(t, freeze.ErrFrozenAccount.Error(), (*traces)[0].Error)
+	require.Equal(t, "account is frozen: "+frozen.Hex()+" cannot send transactions", (*traces)[0].Error)
 }
 
 // newTracingTestBlock creates a block at height 5 holding the given transactions.
@@ -2446,7 +2446,7 @@ func TestCalls_RejectFrozenSenders(t *testing.T) {
 			stateDb.EXPECT().Copy().Return(stateDb).AnyTimes()
 			backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, gasPriceAndBaseFeeCode)
 
-			require.ErrorContains(t, call(backend), freeze.ErrFrozenAccount.Error())
+			require.ErrorContains(t, call(backend), "account is frozen: "+frozen.Hex()+" cannot send transactions")
 		})
 	}
 }
@@ -2562,21 +2562,25 @@ func TestAccessList_FailingNetworkRules_ReleasesAllStateCopies(t *testing.T) {
 }
 
 func TestAccessList_ReportsOnlyTheRevertReasonOfTheFreeze(t *testing.T) {
-	frozen := common.FromHex("0x08c379a0" + // Error(string) selector
-		"0000000000000000000000000000000000000000000000000000000000000020" +
-		"0000000000000000000000000000000000000000000000000000000000000011" +
-		"6163636f756e742069732066726f7a656e000000000000000000000000000000") // "account is frozen"
-	other := common.FromHex("0x08c379a0" +
-		"0000000000000000000000000000000000000000000000000000000000000020" +
-		"0000000000000000000000000000000000000000000000000000000000000004" +
-		"626f6f6d00000000000000000000000000000000000000000000000000000000") // "boom"
+	stringType, err := abi.NewType("string", "", nil)
+	require.NoError(t, err)
+	revertWith := func(reason string) []byte {
+		data, err := abi.Arguments{{Type: stringType}}.Pack(reason)
+		require.NoError(t, err)
+		return append(crypto.Keccak256([]byte("Error(string)"))[:4], data...)
+	}
+	frozenMove := "account is frozen: " + common.Address{3}.Hex() + " cannot move S"
+	frozen := revertWith(frozenMove)
+	bare := revertWith("account is frozen")
+	other := revertWith("boom")
 	tests := map[string]struct {
 		revertData []byte
 		wantErr    error
 	}{
-		"freeze revert":       {revertData: frozen, wantErr: &revertError{error: errors.New("execution reverted: account is frozen"), reason: hexutil.Encode(frozen)}},
-		"other revert":        {revertData: other, wantErr: vm.ErrExecutionReverted},
-		"without revert data": {revertData: nil, wantErr: vm.ErrExecutionReverted},
+		"freeze revert":                      {revertData: frozen, wantErr: &revertError{error: errors.New("execution reverted: " + frozenMove), reason: hexutil.Encode(frozen)}},
+		"contract reverting like the freeze": {revertData: bare, wantErr: &revertError{error: errors.New("execution reverted: account is frozen"), reason: hexutil.Encode(bare)}},
+		"other revert":                       {revertData: other, wantErr: vm.ErrExecutionReverted},
+		"without revert data":                {revertData: nil, wantErr: vm.ErrExecutionReverted},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

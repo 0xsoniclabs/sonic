@@ -423,7 +423,7 @@ func validateTxForFreeze(
 		return ErrInvalidSender
 	}
 	if checker.IsFrozen(from) {
-		return ErrFrozenAccount
+		return fmt.Errorf("%w: %v cannot send transactions", ErrFrozenAccount, from)
 	}
 	return nil
 }
