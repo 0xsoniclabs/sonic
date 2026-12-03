@@ -172,14 +172,7 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	var txIndex uint
-	var txIndexArg *hexutil.Uint
-	if config != nil && config.TxIndex != nil {
-		txIndexArg = config.TxIndex
-		txIndex = uint(*config.TxIndex)
-	}
-
-	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, txIndexArg)
+	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +190,7 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	return s.traceCallExec(ctx, block, msg, statedb, tx, uint64(txIndex), traceOptions)
+	return s.traceCallExec(ctx, block, msg, statedb, tx, config.firstTxPosition(), traceOptions)
 }
 
 type TraceOptions struct {
@@ -623,11 +616,7 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 		log.Debug("Executing trace_callMany call finished", "numCalls", len(calls), "runtime", time.Since(start))
 	}(time.Now())
 
-	var txIndex *hexutil.Uint
-	if config != nil {
-		txIndex = config.TxIndex
-	}
-	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, txIndex)
+	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
@@ -640,6 +629,10 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 		}
 	}
 
+	// The calls take the positions in the block following the transaction
+	// index, as if they were executed in place of the block's remaining
+	// transactions.
+	firstPosition := config.firstTxPosition()
 	results := make([]*txtrace.TraceCallResult, 0, len(calls))
 	for i, call := range calls {
 		traceOptions, err := parseTraceOptions(call.TraceTypes)
@@ -652,7 +645,7 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 			return nil, fmt.Errorf("call %d: %w", i, err)
 		}
 
-		result, err := s.traceCallExec(ctx, block, msg, statedb, tx, uint64(i), traceOptions)
+		result, err := s.traceCallExec(ctx, block, msg, statedb, tx, firstPosition+uint64(i), traceOptions)
 		if err != nil {
 			return nil, fmt.Errorf("call %d: %w", i, err)
 		}
