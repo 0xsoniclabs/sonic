@@ -2942,7 +2942,7 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 	}
 
 	// Check correct txIndex
-	if txIndex > len(block.Transactions) {
+	if txIndex < 0 || txIndex > len(block.Transactions) {
 		return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash)
 	}
 
@@ -3032,6 +3032,11 @@ func stateForTraceCall(
 	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, b)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Check the range before converting the index to int, where large values
+	// would become negative.
+	if uint64(*txIndex) > uint64(len(block.Transactions)) {
+		return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", uint64(*txIndex), block.Hash)
 	}
 	_, statedb, err := stateAtTransaction(ctx, block, int(*txIndex), b)
 	if err != nil {

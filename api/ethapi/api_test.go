@@ -1531,8 +1531,10 @@ func TestStateAtTransaction_IndexOutOfRange_IsRejected(t *testing.T) {
 	block := newTracingTestBlock(types.NewTx(&types.LegacyTx{}))
 	backend := NewMockBackend(gomock.NewController(t))
 
-	_, _, err := stateAtTransaction(t.Context(), block, len(block.Transactions)+1, backend)
-	require.ErrorContains(t, err, "out of range")
+	for _, index := range []int{-1, len(block.Transactions) + 1} {
+		_, _, err := stateAtTransaction(t.Context(), block, index, backend)
+		require.ErrorContains(t, err, "out of range", "index %d", index)
+	}
 }
 
 func TestTraceCallConfig_TxIndexAndFirstTxPosition(t *testing.T) {
@@ -1643,15 +1645,19 @@ func TestStateForTraceCall_WithTxIndex_ReportsErrors(t *testing.T) {
 		require.ErrorContains(t, err, "header not found")
 	})
 
-	t.Run("index out of range", func(t *testing.T) {
-		block := newTracingTestBlock()
-		backend := NewMockBackend(gomock.NewController(t))
-		backend.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(5)).Return(block, nil)
+	for _, index := range []uint64{1, math.MaxInt64 + 1, math.MaxUint64} {
+		t.Run(fmt.Sprintf("index %d out of range", index), func(t *testing.T) {
+			// Indices that do not fit into an int must not wrap around to
+			// negative values.
+			block := newTracingTestBlock()
+			backend := NewMockBackend(gomock.NewController(t))
+			backend.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(5)).Return(block, nil)
 
-		txIndex := hexutil.Uint(1)
-		_, _, err := stateForTraceCall(t.Context(), backend, rpc.BlockNumberOrHashWithNumber(5), &txIndex)
-		require.ErrorContains(t, err, "out of range")
-	})
+			txIndex := hexutil.Uint(index)
+			_, _, err := stateForTraceCall(t.Context(), backend, rpc.BlockNumberOrHashWithNumber(5), &txIndex)
+			require.ErrorContains(t, err, "out of range")
+		})
+	}
 }
 
 func TestStateAtTransaction_RejectsEarlierTransactionsOfFrozenSenders(t *testing.T) {
