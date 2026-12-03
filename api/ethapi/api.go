@@ -1134,12 +1134,16 @@ func (s *PublicBlockChainAPI) GetCode(ctx context.Context, address common.Addres
 // numbers are also allowed. When the block parameter is omitted, it defaults to
 // the latest block.
 func (s *PublicBlockChainAPI) GetStorageAt(ctx context.Context, address common.Address, key string, blockNr *rpc.BlockNumberOrHash) (hexutil.Bytes, error) {
+	decodedKey, err := decodeStorageKey(key)
+	if err != nil {
+		return nil, invalidParamsError(fmt.Sprintf("%v: %q", err, key))
+	}
 	state, _, err := s.b.StateAndBlockByNumberOrHash(ctx, blockNrOrHashOrLatest(blockNr))
 	if state == nil || err != nil {
 		return nil, err
 	}
 	defer state.Release()
-	res := state.GetState(address, common.HexToHash(key))
+	res := state.GetState(address, decodedKey)
 	return res[:], state.Error()
 }
 
