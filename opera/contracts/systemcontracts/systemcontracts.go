@@ -93,11 +93,11 @@ var all = slices.Concat(
 	),
 )
 
-var addresses = func() map[common.Address]struct{} {
-	res := make(map[common.Address]struct{}, len(all))
+var byAddress = func() map[common.Address]Contract {
+	res := make(map[common.Address]Contract, len(all))
 	for _, c := range all {
 		if !c.fakeNetOnly {
-			res[c.Address] = struct{}{}
+			res[c.Address] = c
 		}
 	}
 	return res
@@ -116,11 +116,11 @@ func Active(upgrades opera.Upgrades) []Contract {
 	return res
 }
 
-// IsSystemContract reports whether addr is the address of a system contract,
-// whatever upgrades it is deployed with. Addresses marked fakeNetOnly are not.
-func IsSystemContract(addr common.Address) bool {
-	_, found := addresses[addr]
-	return found
+// IsSystemContract reports whether addr is the address of a system contract
+// enabled by the given upgrades. Addresses marked fakeNetOnly are not.
+func IsSystemContract(addr common.Address, upgrades opera.Upgrades) bool {
+	c, found := byAddress[addr]
+	return found && (c.enabled == nil || c.enabled(upgrades))
 }
 
 // proxied returns a proxy at address pointing at an implementation holding code.

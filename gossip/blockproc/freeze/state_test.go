@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
+	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -52,7 +54,7 @@ func newState(t *testing.T) (*StateDB, *state.StateDB) {
 		inner.SetBalance(account, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
 	}
 	inner.Finalise(params.Rules{})
-	return Wrap(inner, NewRegistryChecker(true, inner)), inner
+	return Wrap(inner, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, inner)), inner
 }
 
 func TestStateDB_Snapshot_RecordsFrozenMoved(t *testing.T) {
@@ -190,6 +192,59 @@ func TestStateDB_EVM_TracksFrozenMoves(t *testing.T) {
 			_, _, err := evm.Call(caller, test.to, nil, vm.NewGasBudget(100_000, 0), uint256.NewInt(test.value))
 			require.ErrorIs(t, err, test.err)
 			require.Equal(t, test.expectMoved, db.frozenMoved)
+		})
+	}
+}
+
+func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T) {
+	var (
+		caller         = common.Address{0x3}
+		proxyAccount   = common.Address{0x4}
+		implementation = common.Address{0x5}
+	)
+	freezes := map[string]struct {
+		proxyFrozen, implementationFrozen, expectFrozen bool
+	}{
+		"neither frozen":        {false, false, false},
+		"proxy frozen":          {true, false, true},
+		"implementation frozen": {false, true, false},
+		"both frozen":           {true, true, true},
+	}
+	calls := map[string]struct {
+		value uint64
+		code  []byte
+	}{
+		"value call":                   {1, nil},
+		"implementation pays caller":   {0, program.New().Call(nil, caller, 1, 0, 0, 0, 0).Bytes()},
+		"implementation selfdestructs": {0, program.New().Selfdestruct(caller).Bytes()},
+	}
+	for freezeName, freeze := range freezes {
+		t.Run(freezeName, func(t *testing.T) {
+			for callName, call := range calls {
+				t.Run(callName, func(t *testing.T) {
+					db, inner := newState(t)
+					if freeze.proxyFrozen {
+						inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(proxyAccount), common.Hash{31: 1})
+					}
+					if freeze.implementationFrozen {
+						inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(implementation), common.Hash{31: 1})
+					}
+					inner.Finalise(params.Rules{})
+					inner.SetBalance(caller, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
+					inner.SetBalance(proxyAccount, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
+					inner.SetCode(proxyAccount, proxy.GetCode(), tracing.CodeChangeUnspecified)
+					inner.SetState(proxyAccount, proxy.GetSlotForImplementation(), common.BytesToHash(implementation.Bytes()))
+					inner.SetCode(implementation, call.code, tracing.CodeChangeUnspecified)
+					evm := vm.NewEVM(vm.BlockContext{
+						CanTransfer: core.CanTransfer, Transfer: core.Transfer,
+						BlockNumber: big.NewInt(0), BaseFee: big.NewInt(0), Random: &common.Hash{},
+					}, db, params.MergedTestChainConfig, vm.Config{})
+
+					_, _, err := evm.Call(caller, proxyAccount, nil, vm.NewGasBudget(100_000, 0), uint256.NewInt(call.value))
+					require.NoError(t, err)
+					require.Equal(t, freeze.expectFrozen, db.frozenMoved)
+				})
+			}
 		})
 	}
 }
