@@ -19,6 +19,7 @@ package systemcontracts
 import (
 	"bytes"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,9 +99,13 @@ func TestActive_ReturnsCopies(t *testing.T) {
 	}
 }
 
-func TestIsSystemContract_ExcludesRegistryImplementations(t *testing.T) {
-	for _, c := range Active(opera.Upgrades{Allegro: true, GasSubsidies: true, TransactionPriorities: true, AccountFreeze: true}) {
-		require.Equal(t, !strings.HasSuffix(c.Name, "Implementation"), IsSystemContract(c.Address))
+func TestIsSystemContract_ReportsActiveContractsExceptRegistryImplementations(t *testing.T) {
+	for _, upgrades := range []opera.Upgrades{{}, {Allegro: true}, {GasSubsidies: true}, {TransactionPriorities: true}, {AccountFreeze: true}} {
+		active := Active(upgrades)
+		for _, c := range all {
+			isActive := slices.ContainsFunc(active, func(a Contract) bool { return a.Address == c.Address })
+			require.Equal(t, isActive && !strings.HasSuffix(c.Name, "Implementation"), IsSystemContract(c.Address, upgrades))
+		}
+		require.False(t, IsSystemContract(common.Address{0x42}, upgrades))
 	}
-	require.False(t, IsSystemContract(common.Address{0x42}))
 }

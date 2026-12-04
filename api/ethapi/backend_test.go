@@ -74,12 +74,12 @@ func TestGetVmConfig_ProducesAnErrorIfRulesAreNotAvailable(t *testing.T) {
 	require.Equal(t, vm.Config{}, config)
 }
 
-func TestGetExecutionRules_RetrievesVmConfigAndAccountFreezeFromRules(t *testing.T) {
+func TestGetExecutionRules_RetrievesUpgradesVmConfigAndFreezeCheckerFromRules(t *testing.T) {
 	for _, accountFreeze := range []bool{false, true} {
 		t.Run(fmt.Sprint("accountFreeze=", accountFreeze), func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			backend := NewMockBackend(ctrl)
-			rules := opera.Rules{Upgrades: opera.Upgrades{AccountFreeze: accountFreeze}}
+			rules := opera.Rules{Upgrades: opera.Upgrades{GasSubsidies: true, AccountFreeze: accountFreeze}}
 			backend.EXPECT().GetNetworkRules(t.Context(), idx.Block(12)).Return(&rules, nil)
 
 			got, err := getExecutionRules(t.Context(), backend, 12)
@@ -88,7 +88,7 @@ func TestGetExecutionRules_RetrievesVmConfigAndAccountFreezeFromRules(t *testing
 			require.Equal(t, fmt.Sprintf("%+v", opera.GetVmConfig(rules)), fmt.Sprintf("%+v", got.vmConfig))
 
 			stateDb := state.NewMockStateDB(ctrl)
-			require.Equal(t, freeze.NewRegistryChecker(accountFreeze, stateDb), got.freezeChecker(stateDb))
+			require.Equal(t, freeze.NewRegistryChecker(rules.Upgrades, stateDb), got.freezeChecker(stateDb))
 		})
 	}
 }

@@ -416,7 +416,7 @@ func newTxPool(
 		bundleEvaluationCache: bundlesCache,
 
 		freezeCheckerFactory: func(db state.StateDB) freeze.Checker {
-			return freeze.NewRegistryChecker(chain.CurrentRules().Upgrades.AccountFreeze, db)
+			return freeze.NewRegistryChecker(chain.CurrentRules().Upgrades, db)
 		},
 	}
 	pool.locals = newAccountSet(pool.signer)
