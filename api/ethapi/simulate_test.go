@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"testing"
 	"time"
@@ -634,6 +635,79 @@ func TestSanitizeChain_RejectsNonIncreasingTimestamps(t *testing.T) {
 	require.Equal(t, errCodeBlockTimestampInvalid, simTxError.ErrorCode())
 }
 
+func TestSanitizeChain_AcceptsLargestTimestamp(t *testing.T) {
+	sim := newSimulator()
+	ts := hexutil.Uint64(maxSimTimestamp)
+	blocks := []simBlock{{BlockOverrides: &simBlockOverrides{Time: &ts}}}
+
+	result, err := sim.sanitizeChain(blocks)
+
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Equal(t, ts, *result[0].BlockOverrides.Time)
+}
+
+func TestSanitizeChain_AcceptsDefaultTimestampAtLimit(t *testing.T) {
+	sim := newSimulator()
+	ts := hexutil.Uint64(maxSimTimestamp - timestampIncrement)
+	blocks := []simBlock{
+		{BlockOverrides: &simBlockOverrides{Time: &ts}},
+		{}, // defaults to maxSimTimestamp
+	}
+
+	result, err := sim.sanitizeChain(blocks)
+
+	require.NoError(t, err)
+	require.Len(t, result, 2)
+	require.Equal(t, hexutil.Uint64(maxSimTimestamp), *result[1].BlockOverrides.Time)
+}
+
+func TestSanitizeChain_RejectsTimestampsThatDoNotFitIntoHeader(t *testing.T) {
+	timestampBlock := func(timestamp uint64) simBlock {
+		ts := hexutil.Uint64(timestamp)
+		return simBlock{BlockOverrides: &simBlockOverrides{Time: &ts}}
+	}
+	gapAfterFirst := hexutil.Big(*big.NewInt(baseBlockNumber + 3))
+	tests := map[string][]simBlock{
+		"just above the limit": {timestampBlock(maxSimTimestamp + 1)},
+		"sign bit set":         {timestampBlock(0x8000000000000001)},
+		"max uint64":           {timestampBlock(math.MaxUint64)},
+		"default timestamp above the limit": {
+			timestampBlock(maxSimTimestamp),
+			{}, // defaults to maxSimTimestamp + timestampIncrement
+		},
+		"gap timestamp above the limit": {
+			timestampBlock(maxSimTimestamp),
+			{BlockOverrides: &simBlockOverrides{Number: &gapAfterFirst}},
+		},
+	}
+	for name, blocks := range tests {
+		t.Run(name, func(t *testing.T) {
+			sim := newSimulator()
+
+			_, err := sim.sanitizeChain(blocks)
+
+			simTxError, ok := err.(*simInvalidTxError)
+			require.True(t, ok)
+			require.Equal(t, errCodeBlockTimestampInvalid, simTxError.ErrorCode())
+			require.ErrorContains(t, err, "block timestamp too large")
+		})
+	}
+}
+
+func TestMakeHeaders_LargestTimestampIsKept(t *testing.T) {
+	sim := newSimulator()
+	ts := hexutil.Uint64(maxSimTimestamp)
+	blocks, err := sim.sanitizeChain([]simBlock{{BlockOverrides: &simBlockOverrides{Time: &ts}}})
+	require.NoError(t, err)
+
+	headers, err := sim.makeHeaders(blocks)
+
+	require.NoError(t, err)
+	require.Len(t, headers, 1)
+	require.Equal(t, int64(maxSimTimestamp), headers[0].Time.Unix())
+}
+
 func TestSanitizeChain_RejectsBlockRangeExceedingLimit(t *testing.T) {
 	sim := newSimulator()
 	// Request a block more than maxSimulateBlocks beyond the base.
@@ -768,26 +842,72 @@ func TestSanitizeCall_SetsDefaultsForMissingFields(t *testing.T) {
 	require.Equal(t, (*hexutil.Uint64)(&expectedGas), call.Gas)
 }
 
-func TestSanitizeCall_BlockGasLimitReachedError(t *testing.T) {
-	gasUsed := uint64(20_000)
-	nonce := uint64(1)
-	gasLimit := uint64(10_000)
-
-	header := &evmcore.EvmHeader{
-		Number:   big.NewInt(10),
-		GasLimit: gasLimit,
+func TestSanitizeCall_ChecksBlockGasLimit(t *testing.T) {
+	const gasLimit = uint64(30_000_000)
+	gas := func(g uint64) *hexutil.Uint64 { return (*hexutil.Uint64)(&g) }
+	tests := map[string]struct {
+		gasUsed     uint64
+		gas         *hexutil.Uint64
+		wantGas     uint64
+		wantMessage string // empty if the call is accepted
+	}{
+		"gas equal to remaining gas": {
+			gasUsed: 21_000,
+			gas:     gas(gasLimit - 21_000),
+			wantGas: gasLimit - 21_000,
+		},
+		"default gas is remaining gas": {
+			gasUsed: 21_000,
+			wantGas: gasLimit - 21_000,
+		},
+		"gas above remaining gas": {
+			gasUsed:     21_000,
+			gas:         gas(gasLimit - 21_000 + 1),
+			wantMessage: fmt.Sprintf("block gas limit reached: remaining: %d, required: %d", gasLimit-21_000, gasLimit-21_000+1),
+		},
+		"gas that wraps the sum with gas used": {
+			gasUsed:     21_000,
+			gas:         gas(math.MaxUint64 - 21_000 + 2),
+			wantMessage: fmt.Sprintf("block gas limit reached: remaining: %d, required: %d", gasLimit-21_000, uint64(math.MaxUint64-21_000+2)),
+		},
+		"gas used above limit and gas given": {
+			gasUsed:     gasLimit + 1,
+			gas:         gas(1),
+			wantMessage: "block gas limit reached: remaining: 0, required: 1",
+		},
+		"gas used above limit defaults gas to zero": {
+			gasUsed: gasLimit + 1,
+			wantGas: 0,
+		},
 	}
-	sim := newSimulator()
-	call := TransactionArgs{
-		Nonce: (*hexutil.Uint64)(&nonce),
-		Gas:   (*hexutil.Uint64)(&gasLimit),
-	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			nonce := uint64(1)
+			header := &evmcore.EvmHeader{
+				Number:   big.NewInt(10),
+				GasLimit: gasLimit,
+			}
+			sim := newSimulator()
+			call := TransactionArgs{
+				Nonce: (*hexutil.Uint64)(&nonce),
+				Gas:   test.gas,
+			}
+			gasUsed := test.gasUsed
 
-	err := sim.sanitizeCall(&call, nil, header, &gasUsed)
-	require.Error(t, err)
-	simTxError, ok := err.(*simInvalidTxError)
-	require.True(t, ok)
-	require.Equal(t, errCodeBlockGasLimitReached, simTxError.ErrorCode())
+			err := sim.sanitizeCall(&call, nil, header, &gasUsed)
+
+			if test.wantMessage != "" {
+				simTxError, ok := err.(*simInvalidTxError)
+				require.True(t, ok)
+				require.Equal(t, errCodeBlockGasLimitReached, simTxError.ErrorCode())
+				require.EqualError(t, err, test.wantMessage)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, call.Gas)
+			require.Equal(t, test.wantGas, uint64(*call.Gas))
+		})
+	}
 }
 
 func TestSanitizeCall_RejectsBlobTxWithNilTo(t *testing.T) {
