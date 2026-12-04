@@ -172,17 +172,13 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, s.b)
-	if err != nil {
-		return nil, err
-	}
 	var txIndex uint
 	if config != nil && config.TxIndex != nil {
 		txIndex = uint(*config.TxIndex)
 	}
 
-	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), s.b)
+	// Get state and the block it belongs to
+	statedb, block, err := stateForCall(ctx, blockNrOrHash, config, s.b)
 	if err != nil {
 		return nil, err
 	}
@@ -624,12 +620,7 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 		log.Debug("Executing trace_callMany call finished", "numCalls", len(calls), "runtime", time.Since(start))
 	}(time.Now())
 
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, s.b)
-	if err != nil {
-		return nil, err
-	}
-
-	_, statedb, err := stateAtTransaction(ctx, block, 0, s.b)
+	statedb, block, err := stateForCall(ctx, blockNrOrHash, config, s.b)
 	if err != nil {
 		return nil, err
 	}
