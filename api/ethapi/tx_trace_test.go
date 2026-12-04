@@ -30,6 +30,7 @@ import (
 	"github.com/0xsoniclabs/sonic/txtrace"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -672,11 +673,68 @@ func TestCallRequest_UnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestTraceCalls_StateSelectionFollowsTxIndex(t *testing.T) {
+	type traceCall func(Backend, rpc.BlockNumberOrHash, *TraceCallConfig) error
+	from, to := common.Address{1}, common.Address{2}
+	args := TransactionArgs{From: &from, To: &to}
+	calls := map[string]traceCall{
+		"trace_call": func(b Backend, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig) error {
+			_, err := (&PublicTxTraceAPI{b: b}).Call(t.Context(), args, []string{TraceTypeTrace}, blockNrOrHash, config)
+			return err
+		},
+		"trace_callMany": func(b Backend, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig) error {
+			calls := []CallRequest{{Args: args, TraceTypes: []string{TraceTypeTrace}}}
+			_, err := (&PublicTxTraceAPI{b: b}).CallMany(t.Context(), calls, blockNrOrHash, config)
+			return err
+		},
+		"debug_traceCall": func(b Backend, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig) error {
+			_, err := NewPublicDebugAPI(b, 0, 0, false).TraceCall(t.Context(), args, blockNrOrHash, config)
+			return err
+		},
+	}
+
+	newBackend := func(t *testing.T) (*MockBackend, *state.MockStateDB) {
+		ctrl := gomock.NewController(t)
+		any := gomock.Any()
+		mockState := state.NewMockStateDB(ctrl)
+		setExpectedStateCalls(mockState)
+		backend := NewMockBackend(ctrl)
+		backend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
+		backend.EXPECT().RPCEVMTimeout().Return(time.Duration(0)).AnyTimes()
+		backend.EXPECT().RPCGasCap().Return(uint64(10_000_000)).AnyTimes()
+		backend.EXPECT().ChainConfig(any).Return(makeChainConfig(opera.Upgrades{})).AnyTimes()
+		backend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(makeTestEVM(opera.Upgrades{})).AnyTimes()
+		return backend, mockState
+	}
+	block := traceTestBlock()
+	block.ParentHash = common.Hash{0x1}
+	selector := rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(block.NumberU64()))
+
+	for name, call := range calls {
+		t.Run(name+"/without txIndex the state after the block is used", func(t *testing.T) {
+			backend, mockState := newBackend(t)
+			// No other block lookup is expected.
+			backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), selector).Return(mockState, block, nil)
+
+			require.NoError(t, call(backend, selector, &TraceCallConfig{}))
+		})
+		t.Run(name+"/with txIndex the block is replayed on the parent state", func(t *testing.T) {
+			backend, mockState := newBackend(t)
+			backend.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(block.NumberU64())).Return(block, nil)
+			backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithHash(block.ParentHash, false)).
+				Return(mockState, nil, nil)
+
+			txIndex := hexutil.Uint(0)
+			require.NoError(t, call(backend, selector, &TraceCallConfig{TxIndex: &txIndex}))
+		})
+	}
+}
+
 func TestCallMany_BlockNotFound(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	backend := NewMockBackend(ctrl)
 	injected := fmt.Errorf("block not found")
-	backend.EXPECT().BlockByNumber(gomock.Any(), gomock.Any()).Return(nil, injected)
+	backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), gomock.Any()).Return(nil, nil, injected)
 
 	api := &PublicTxTraceAPI{b: backend}
 	_, err := api.CallMany(t.Context(), []CallRequest{}, rpc.BlockNumberOrHashWithNumber(99), nil)
@@ -708,13 +766,13 @@ func TestTraceCalls_MissingBlock_ReportHeaderNotFound(t *testing.T) {
 		"number": {
 			blockNrOrHash: rpc.BlockNumberOrHashWithNumber(99),
 			expectLookup: func(b *MockBackend) {
-				b.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(99)).Return(nil, nil)
+				b.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithNumber(99)).Return(nil, nil, nil)
 			},
 		},
 		"hash": {
 			blockNrOrHash: rpc.BlockNumberOrHashWithHash(blockHash, false),
 			expectLookup: func(b *MockBackend) {
-				b.EXPECT().BlockByHash(gomock.Any(), blockHash).Return(nil, nil)
+				b.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithHash(blockHash, false)).Return(nil, nil, nil)
 			},
 		},
 	}
