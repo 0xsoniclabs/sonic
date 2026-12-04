@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"time"
 
@@ -62,6 +63,11 @@ const (
 
 	// timestampIncrement is the default increment between block timestamps.
 	timestampIncrement = 12
+
+	// maxSimTimestamp is the largest block timestamp, in seconds, that a
+	// simulated block may have. Header times are kept in nanoseconds, and
+	// larger values would not fit into an int64 nanosecond timestamp.
+	maxSimTimestamp = math.MaxInt64 / uint64(time.Second)
 )
 
 // simBlockOverrides contains block header fields that can be overridden per
@@ -626,14 +632,15 @@ func (sim *simulator) sanitizeCall(call *TransactionArgs, state interState.State
 		nonce := state.GetNonce(call.from())
 		call.Nonce = (*hexutil.Uint64)(&nonce)
 	}
-	// Default gas to the remaining block gas.
+	// Default gas to the remaining block gas. Compare against the remaining
+	// gas, not the sum of used and requested gas, so large values cannot wrap.
+	remaining := header.GasLimit - min(*gasUsed, header.GasLimit)
 	if call.Gas == nil {
-		remaining := header.GasLimit - *gasUsed
 		call.Gas = (*hexutil.Uint64)(&remaining)
 	}
-	if *gasUsed+uint64(*call.Gas) > header.GasLimit {
+	if uint64(*call.Gas) > remaining {
 		return simBlockGasLimitReachedError(
-			fmt.Sprintf("block gas limit reached: %d >= %d", *gasUsed+uint64(*call.Gas), header.GasLimit),
+			fmt.Sprintf("block gas limit reached: remaining: %d, required: %d", remaining, uint64(*call.Gas)),
 		)
 	}
 	// Reject blob and setcode transaction types without a recipient. They
@@ -719,7 +726,10 @@ func (sim *simulator) sanitizeChain(blocks []simBlock) ([]simBlock, error) {
 			gap := new(big.Int).Sub(diff, big.NewInt(1))
 			for i := uint64(0); i < gap.Uint64(); i++ {
 				n := new(big.Int).Add(prevNumber, big.NewInt(int64(i+1)))
-				t := prevTimestamp + timestampIncrement
+				t, err := nextSimTimestamp(prevTimestamp)
+				if err != nil {
+					return nil, err
+				}
 				res = append(res, simBlock{
 					BlockOverrides: &simBlockOverrides{
 						Number:      (*hexutil.Big)(n),
@@ -733,7 +743,10 @@ func (sim *simulator) sanitizeChain(blocks []simBlock) ([]simBlock, error) {
 
 		prevNumber = new(big.Int).Set(block.BlockOverrides.Number.ToInt())
 		if block.BlockOverrides.Time == nil {
-			t := prevTimestamp + timestampIncrement
+			t, err := nextSimTimestamp(prevTimestamp)
+			if err != nil {
+				return nil, err
+			}
 			block.BlockOverrides.Time = (*hexutil.Uint64)(&t)
 			prevTimestamp = t
 		} else {
@@ -743,12 +756,37 @@ func (sim *simulator) sanitizeChain(blocks []simBlock) ([]simBlock, error) {
 					fmt.Sprintf("block timestamps must be in order: %d <= %d", t, prevTimestamp),
 				)
 			}
+			if err := checkSimTimestampUpperBound(t); err != nil {
+				return nil, err
+			}
 			prevTimestamp = t
 		}
 
 		res = append(res, block)
 	}
 	return res, nil
+}
+
+// checkSimTimestampUpperBound rejects a block timestamp that cannot be represented in
+// a simulated block header. Since every accepted timestamp is at most
+// maxSimTimestamp, adding timestampIncrement to it cannot wrap either.
+func checkSimTimestampUpperBound(t uint64) error {
+	if t > maxSimTimestamp {
+		return simInvalidBlockTimestampError(
+			fmt.Sprintf("block timestamp too large: %d > %d", t, maxSimTimestamp),
+		)
+	}
+	return nil
+}
+
+// nextSimTimestamp returns the default timestamp of the block that follows a
+// block with timestamp prev, or an error if it exceeds maxSimTimestamp.
+func nextSimTimestamp(prev uint64) (uint64, error) {
+	t := prev + timestampIncrement
+	if err := checkSimTimestampUpperBound(t); err != nil {
+		return 0, err
+	}
+	return t, nil
 }
 
 // makeHeaders creates preliminary EvmHeader objects for each simulated block.
