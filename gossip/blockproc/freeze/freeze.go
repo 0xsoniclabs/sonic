@@ -80,7 +80,7 @@ func (c *RegistryChecker) IsFrozen(account common.Address) bool {
 		return false
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenSlot(account))
-	return committed != (common.Hash{})
+	return committed[common.HashLength-1] != 0 // Solidity reads a bool from the slot's lowest byte
 }
 
 // IsOptedOut implements Checker.
@@ -89,7 +89,7 @@ func (c *RegistryChecker) IsOptedOut(token common.Address) bool {
 		return false
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutSlot(token))
-	return committed != (common.Hash{})
+	return committed[common.HashLength-1] != 0 // Solidity reads a bool from the slot's lowest byte
 }
 
 func isSystemContract(addr common.Address) bool {

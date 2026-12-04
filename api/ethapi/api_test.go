@@ -1512,7 +1512,7 @@ func TestStateAtTransaction_RejectsEarlierTransactionsOfFrozenSenders(t *testing
 	frozen := crypto.PubkeyToAddress(key.PublicKey)
 	tx := types.MustSignNewTx(key, types.LatestSignerForChainID(big.NewInt(250)), &types.LegacyTx{To: &common.Address{0x3}, Gas: 21_000})
 	stateDb := state.NewMockStateDB(gomock.NewController(t))
-	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{1}, common.Hash{1})
+	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
 	backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, nil)
 
 	_, _, err = stateAtTransaction(t.Context(), newTracingTestBlock(tx, tx), 1, backend)
@@ -1569,7 +1569,7 @@ func TestReplayBlock_ReplaysTransactionsOfFrozenSendersAsFailed(t *testing.T) {
 		types.MustSignNewTx(key, signer, &types.LegacyTx{Nonce: 1, To: &common.Address{0x3}, Gas: 21_000}),
 	)
 	stateDb := state.NewMockStateDB(gomock.NewController(t))
-	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{1}, common.Hash{1}).Times(2)
+	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1}).Times(2)
 	backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, nil)
 	backend.EXPECT().GetReceiptsByNumber(gomock.Any(), rpc.BlockNumber(5)).Return(types.Receipts{{}, {TransactionIndex: 1}}, nil)
 
@@ -2400,7 +2400,7 @@ func TestCapMaxGas_IsUpgradesAware(t *testing.T) {
 func TestDoCall_SkipsPreArgsOfFrozenSenders(t *testing.T) {
 	frozen := common.Address{0x2}
 	stateDb := state.NewMockStateDB(gomock.NewController(t))
-	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{1}, common.Hash{1})
+	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
 	charged := false
 	stateDb.EXPECT().SubBalance(frozen, gomock.Any(), gomock.Any()).Do(func(common.Address, *uint256.Int, tracing.BalanceChangeReason) { charged = true }).AnyTimes()
 	test := gasPriceTestCases["no overrides"]
@@ -2442,7 +2442,7 @@ func TestCalls_RejectFrozenSenders(t *testing.T) {
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			stateDb := state.NewMockStateDB(gomock.NewController(t))
-			stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{1}, common.Hash{1}).AnyTimes()
+			stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1}).AnyTimes()
 			stateDb.EXPECT().Copy().Return(stateDb).AnyTimes()
 			backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, gasPriceAndBaseFeeCode)
 
