@@ -22,13 +22,8 @@ package freeze
 
 import (
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
-	priorities "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
-	subsidies "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
-	"github.com/0xsoniclabs/sonic/opera/contracts/driver"
-	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
-	"github.com/0xsoniclabs/sonic/opera/contracts/evmwriter"
-	"github.com/0xsoniclabs/sonic/opera/contracts/netinit"
-	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
+	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/systemcontracts"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
 )
@@ -55,28 +50,28 @@ type StateReader interface {
 // RegistryChecker is a Checker reading the registry's storage slots from a
 // state as committed before the running transaction, so the transaction's own
 // writes to the registry do not apply to it. The zero address,
-// params.SystemAddress and system contracts are never frozen, whatever the
-// registry says, so that internal transactions and system calls are never
-// blocked.
+// params.SystemAddress and the system contracts enabled by the upgrades are
+// never frozen, whatever the registry says, so that internal transactions and
+// system calls are never blocked.
 type RegistryChecker struct {
-	enabled bool // feature flag `AccountFreeze` is enabled
-	db      StateReader
+	upgrades opera.Upgrades
+	db       StateReader
 }
 
 // NewRegistryChecker creates a RegistryChecker reading the registry from db,
-// reporting nothing as frozen or opted out unless enabled.
-func NewRegistryChecker(enabled bool, db StateReader) *RegistryChecker {
-	return &RegistryChecker{enabled: enabled, db: db}
+// reporting nothing as frozen or opted out unless upgrades enable AccountFreeze.
+func NewRegistryChecker(upgrades opera.Upgrades, db StateReader) *RegistryChecker {
+	return &RegistryChecker{upgrades: upgrades, db: db}
 }
 
 // IsEnabled implements Checker.
 func (c *RegistryChecker) IsEnabled() bool {
-	return c.enabled
+	return c.upgrades.AccountFreeze
 }
 
 // IsFrozen implements Checker.
 func (c *RegistryChecker) IsFrozen(account common.Address) bool {
-	if !c.enabled || account == (common.Address{}) || account == params.SystemAddress || isSystemContract(account) {
+	if !c.IsEnabled() || account == (common.Address{}) || account == params.SystemAddress || systemcontracts.IsSystemContract(account, c.upgrades) {
 		return false
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenSlot(account))
@@ -85,25 +80,9 @@ func (c *RegistryChecker) IsFrozen(account common.Address) bool {
 
 // IsOptedOut implements Checker.
 func (c *RegistryChecker) IsOptedOut(token common.Address) bool {
-	if !c.enabled {
+	if !c.IsEnabled() {
 		return false
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutSlot(token))
 	return committed[common.HashLength-1] != 0 // Solidity reads a bool from the slot's lowest byte
-}
-
-func isSystemContract(addr common.Address) bool {
-	switch addr {
-	case registry.GetAddress(),
-		sfc.ContractAddress,
-		driver.ContractAddress,
-		driverauth.ContractAddress,
-		evmwriter.ContractAddress,
-		subsidies.GetAddress(),
-		priorities.GetAddress(),
-		netinit.ContractAddress,
-		params.HistoryStorageAddress:
-		return true
-	}
-	return false
 }

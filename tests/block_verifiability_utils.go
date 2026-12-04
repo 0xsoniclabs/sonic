@@ -375,7 +375,7 @@ func (s *State) ApplyBlock(
 	processed := processor.Process(
 		evmBlock,
 		stateDb,
-		freeze.NewRegistryChecker(rules.Upgrades.AccountFreeze, stateDb),
+		freeze.NewRegistryChecker(rules.Upgrades, stateDb),
 		vmConfig,
 		gasLimit,
 		&usedGas,
