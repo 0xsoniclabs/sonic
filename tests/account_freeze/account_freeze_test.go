@@ -77,7 +77,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 	t.Run("pool rejects frozen sender", func(t *testing.T) {
 		tx := valueTransfer(t, net, frozen, common.Address{0x1})
 		_, err := net.Send(tx)
-		require.ErrorContains(t, err, "account is frozen")
+		require.ErrorContains(t, err, "account is frozen: "+frozen.Address().Hex()+" cannot send transactions")
 	})
 
 	t.Run("frozen sender is skipped in a block", func(t *testing.T) {
@@ -142,7 +142,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		// tracing the payment replays the freeze before it
 		var trace map[string]any
 		require.NoError(t, client.Client().Call(&trace, "debug_traceTransaction", payment.Hash(), map[string]any{"tracer": "callTracer"}))
-		require.Equal(t, "account is frozen", trace["revertReason"])
+		require.Equal(t, "account is frozen: "+account.Hex()+" cannot move S", trace["revertReason"])
 	})
 
 	t.Run("native S sent to a frozen account fails", func(t *testing.T) {
@@ -798,7 +798,7 @@ func TestAccountFreeze_SponsoredTransactions(t *testing.T) {
 
 	t.Run("pool rejects sponsored transaction of a frozen sender", func(t *testing.T) {
 		_, err := net.Send(sponsoredTransfer(t, net, frozen, common.Address{0x1}))
-		require.ErrorContains(t, err, "account is frozen")
+		require.ErrorContains(t, err, "account is frozen: "+frozen.Address().Hex()+" cannot send transactions")
 	})
 
 	t.Run("sponsored transaction of a frozen sender is skipped in a block", func(t *testing.T) {
@@ -866,7 +866,7 @@ func TestAccountFreeze_AppliesOnlyWhileEnabledOnARunningNetwork(t *testing.T) {
 	// enabled again, the freeze kept in the registry applies again
 	setEnabled(true)
 	_, err = net.Send(valueTransfer(t, net, frozen, common.Address{0x1}))
-	require.ErrorContains(t, err, "account is frozen")
+	require.ErrorContains(t, err, "account is frozen: "+frozen.Address().Hex()+" cannot send transactions")
 	receipt, err = net.Run(valueTransfer(t, net, sender, frozen.Address()))
 	require.NoError(t, err)
 	require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
@@ -911,14 +911,9 @@ func TestAccountFreeze_RPCReportsTheFreezeAsReason(t *testing.T) {
 
 	stringType, err := abi.NewType("string", "", nil)
 	require.NoError(t, err)
-	reason, err := abi.Arguments{{Type: stringType}}.Pack("account is frozen")
-	require.NoError(t, err)
-	frozenRevertData := hexutil.Encode(append(crypto.Keccak256([]byte("Error(string)"))[:4], reason...))
+	fromFrozenErr := "account is frozen: " + frozen.Address().Hex() + " cannot send transactions"
 
 	callTracer := map[string]any{"tracer": "callTracer"}
-	callTracerReason := map[string]any{"error": "execution reverted", "revertReason": "account is frozen"}
-	structLoggerReason := map[string]any{"failed": true, "returnValue": frozenRevertData}
-	parityReason := map[string]any{"error": "account is frozen"}
 	simulate := func(call map[string]any) map[string]any {
 		return map[string]any{"blockStateCalls": []any{map[string]any{"calls": []any{call}}}}
 	}
@@ -930,24 +925,34 @@ func TestAccountFreeze_RPCReportsTheFreezeAsReason(t *testing.T) {
 		to         common.Address
 		value      *big.Int
 		data       []byte
+		reason     string
 		replayPath []any
 		replayWant map[string]any
 	}{
 		"native transfer": {
 			to:         frozen.Address(),
 			value:      big.NewInt(1),
+			reason:     "account is frozen: " + frozen.Address().Hex() + " cannot move S",
 			replayPath: []any{strings.ToLower(frozen.Address().Hex())},
 			replayWant: map[string]any{"balance": hexutil.EncodeBig(oneS)},
 		},
 		"ERC-20 transfer": {
 			to:         tokenAddress,
 			data:       tokenToFrozen,
+			reason:     "account is frozen: " + frozen.Address().Hex() + " cannot move token " + tokenAddress.Hex(),
 			replayPath: []any{strings.ToLower(tokenAddress.Hex()), "storage"},
 			replayWant: map[string]any{crypto.Keccak256Hash(common.LeftPadBytes(frozen.Address().Bytes(), 32), common.Hash{}.Bytes()).Hex(): common.Hash{}.Hex()},
 		},
 	}
 	for name, move := range moves {
 		t.Run(name, func(t *testing.T) {
+			reason, err := abi.Arguments{{Type: stringType}}.Pack(move.reason)
+			require.NoError(t, err)
+			frozenRevertData := hexutil.Encode(append(crypto.Keccak256([]byte("Error(string)"))[:4], reason...))
+			callTracerReason := map[string]any{"error": "execution reverted", "revertReason": move.reason}
+			structLoggerReason := map[string]any{"failed": true, "returnValue": frozenRevertData}
+			parityReason := map[string]any{"error": move.reason}
+
 			// tracing the later of two frozen moves in a block replays the earlier one
 			moveFrom := func(from *tests.Account) *types.Transaction {
 				return tests.CreateTransaction(t, net, &types.LegacyTx{To: &move.to, Value: move.value, Data: move.data, Gas: 200_000}, from)
@@ -980,12 +985,12 @@ func TestAccountFreeze_RPCReportsTheFreezeAsReason(t *testing.T) {
 						method: "eth_simulateV1",
 						params: []any{simulate(toFrozen), "latest"},
 						path:   []any{0, "calls", 0, "error"},
-						want:   map[string]any{"code": -32000.0, "message": "execution reverted: account is frozen", "data": frozenRevertData},
+						want:   map[string]any{"code": -32000.0, "message": "execution reverted: " + move.reason, "data": frozenRevertData},
 					},
 					"eth_createAccessList with gas": {
 						method: "eth_createAccessList",
 						params: []any{withGas, "latest"},
-						want:   map[string]any{"error": "execution reverted: account is frozen"},
+						want:   map[string]any{"error": "execution reverted: " + move.reason},
 					},
 					"debug_traceCall with callTracer": {
 						method: "debug_traceCall",
@@ -1097,64 +1102,64 @@ func TestAccountFreeze_RPCReportsTheFreezeAsReason(t *testing.T) {
 						method:   "eth_call",
 						params:   []any{toFrozen, "latest"},
 						wantCode: 3,
-						wantErr:  "execution reverted: account is frozen",
+						wantErr:  "execution reverted: " + move.reason,
 						wantData: frozenRevertData,
 					},
 					"eth_estimateGas moving frozen funds": {
 						method:   "eth_estimateGas",
 						params:   []any{toFrozen, "latest"},
 						wantCode: 3,
-						wantErr:  "execution reverted: account is frozen",
+						wantErr:  "execution reverted: " + move.reason,
 						wantData: frozenRevertData,
 					},
 					"eth_createAccessList without gas": {
 						method:   "eth_createAccessList",
 						params:   []any{toFrozen, "latest"},
 						wantCode: 3,
-						wantErr:  "execution reverted: account is frozen",
+						wantErr:  "execution reverted: " + move.reason,
 						wantData: frozenRevertData,
 					},
 					"eth_call from frozen": {
 						method:   "eth_call",
 						params:   []any{fromFrozen, "latest"},
 						wantCode: -32000,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 					"eth_estimateGas from frozen": {
 						method:   "eth_estimateGas",
 						params:   []any{fromFrozen, "latest"},
 						wantCode: -32000,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 					"eth_simulateV1 from frozen": {
 						method:   "eth_simulateV1",
 						params:   []any{simulate(fromFrozen), "latest"},
 						wantCode: -32602,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 					"eth_createAccessList from frozen": {
 						method:   "eth_createAccessList",
 						params:   []any{fromFrozenWithGas, "latest"},
 						wantCode: -32000,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 					"debug_traceCall from frozen": {
 						method:   "debug_traceCall",
 						params:   []any{fromFrozen, "latest", callTracer},
 						wantCode: -32000,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 					"trace_call from frozen": {
 						method:   "trace_call",
 						params:   []any{fromFrozen, []string{"trace"}, "latest"},
 						wantCode: -32000,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 					"trace_callMany from frozen": {
 						method:   "trace_callMany",
 						params:   []any{[]any{[]any{fromFrozen, []string{"trace"}}}, "latest"},
 						wantCode: -32000,
-						wantErr:  "account is frozen",
+						wantErr:  fromFrozenErr,
 					},
 				}
 				for name, test := range cases {
@@ -1196,15 +1201,24 @@ func TestAccountFreeze_RPCAppliesTheFreezeOfTheQueriedBlock(t *testing.T) {
 	frozenAt := freeze(t, net, reg, frozen.Address(), true).BlockNumber
 	beforeFreeze := hexutil.EncodeBig(new(big.Int).Sub(frozenAt, big.NewInt(1)))
 
-	calls := map[string]map[string]any{
-		"moving frozen funds": {"from": sender.Address(), "to": frozen.Address(), "value": "0x1"},
-		"from frozen":         {"from": frozen.Address(), "to": sender.Address(), "value": "0x1"},
+	calls := map[string]struct {
+		call    map[string]any
+		wantErr string
+	}{
+		"moving frozen funds": {
+			call:    map[string]any{"from": sender.Address(), "to": frozen.Address(), "value": "0x1"},
+			wantErr: "account is frozen: " + frozen.Address().Hex() + " cannot move S",
+		},
+		"from frozen": {
+			call:    map[string]any{"from": frozen.Address(), "to": sender.Address(), "value": "0x1"},
+			wantErr: "account is frozen: " + frozen.Address().Hex() + " cannot send transactions",
+		},
 	}
-	for name, call := range calls {
+	for name, test := range calls {
 		t.Run(name, func(t *testing.T) {
 			var result hexutil.Bytes
-			require.NoError(t, client.Client().Call(&result, "eth_call", call, beforeFreeze))
-			require.ErrorContains(t, client.Client().Call(&result, "eth_call", call, "latest"), "account is frozen")
+			require.NoError(t, client.Client().Call(&result, "eth_call", test.call, beforeFreeze))
+			require.ErrorContains(t, client.Client().Call(&result, "eth_call", test.call, "latest"), test.wantErr)
 		})
 	}
 }

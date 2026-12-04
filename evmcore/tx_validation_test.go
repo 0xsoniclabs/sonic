@@ -2757,6 +2757,9 @@ func Test_validateTxForFreeze_RejectsFrozenSenders(t *testing.T) {
 
 			err := validateTxForFreeze(types.NewTx(&types.LegacyTx{}), checker, signer)
 			require.ErrorIs(t, err, test.want)
+			if test.want != nil {
+				require.EqualError(t, err, "account is frozen: "+sender.Hex()+" cannot send transactions")
+			}
 		})
 	}
 }

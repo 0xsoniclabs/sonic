@@ -97,8 +97,8 @@ var (
 	// nonce received from the accounts with delegation or pending delegation.
 	ErrOutOfOrderTxFromDelegated = errors.New("gapped-nonce tx from delegated accounts")
 
-	// ErrFrozenAccount is returned if the transaction's sender is listed as
-	// frozen in the freeze registry.
+	// ErrFrozenAccount is returned, wrapped with the sender's address, if the
+	// transaction's sender is listed as frozen in the freeze registry.
 	ErrFrozenAccount = freeze.ErrFrozenAccount
 
 	// ErrSponsorshipRejected is returned when a sponsored transaction request is
