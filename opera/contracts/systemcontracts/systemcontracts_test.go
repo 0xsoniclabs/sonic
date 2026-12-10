@@ -83,7 +83,7 @@ func TestActive_ReturnsGatedContractsOnlyWithTheirUpgrade(t *testing.T) {
 func TestActive_ReturnsCopies(t *testing.T) {
 	var codes [][]byte
 	var storages []map[common.Hash]common.Hash
-	for _, c := range all {
+	for _, c := range all() {
 		codes = append(codes, bytes.Clone(c.Code))
 		storages = append(storages, maps.Clone(c.Storage))
 	}
@@ -93,7 +93,7 @@ func TestActive_ReturnsCopies(t *testing.T) {
 			c.Storage[key] = common.Hash{}
 		}
 	}
-	for i, c := range all {
+	for i, c := range all() {
 		require.Equal(t, codes[i], c.Code)
 		require.Equal(t, storages[i], c.Storage)
 	}
@@ -102,7 +102,7 @@ func TestActive_ReturnsCopies(t *testing.T) {
 func TestIsSystemContract_ReportsActiveContractsExceptRegistryImplementations(t *testing.T) {
 	for _, upgrades := range []opera.Upgrades{{}, {Allegro: true}, {GasSubsidies: true}, {TransactionPriorities: true}, {AccountFreeze: true}} {
 		active := Active(upgrades)
-		for _, c := range all {
+		for _, c := range all() {
 			isActive := slices.ContainsFunc(active, func(a Contract) bool { return a.Address == c.Address })
 			require.Equal(t, isActive && !strings.HasSuffix(c.Name, "Implementation"), IsSystemContract(c.Address, upgrades))
 		}

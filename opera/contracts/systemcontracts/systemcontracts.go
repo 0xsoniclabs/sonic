@@ -51,51 +51,54 @@ type Contract struct {
 	fakeNetOnly bool
 }
 
-// all lists every system contract.
-var all = slices.Concat(
-	[]Contract{
-		{Name: "NetworkInitializer", Address: netinit.ContractAddress, Code: netinit.GetContractBin()},
-		{Name: "NodeDriver", Address: driver.ContractAddress, Code: driver.GetContractBin()},
-		{Name: "NodeDriverAuth", Address: driverauth.ContractAddress, Code: driverauth.GetContractBin()},
-		{Name: "SFC", Address: sfc.ContractAddress, Code: sfc.GetContractBin()},
-		{Name: "EvmWriter", Address: evmwriter.ContractAddress, Code: []byte{0}}, // non-zero code for a pre-compiled contract
-		{
-			Name:      "HistoryStorage",
-			ConfigKey: "HISTORY_STORAGE_ADDRESS",
-			Address:   params.HistoryStorageAddress,
-			Code:      params.HistoryStorageCode,
-			enabled:   func(u opera.Upgrades) bool { return u.Allegro },
+// all returns every system contract.
+func all() []Contract {
+	return slices.Concat(
+		[]Contract{
+			{Name: "NetworkInitializer", Address: netinit.ContractAddress, Code: netinit.GetContractBin()},
+			{Name: "NodeDriver", Address: driver.ContractAddress, Code: driver.GetContractBin()},
+			{Name: "NodeDriverAuth", Address: driverauth.ContractAddress, Code: driverauth.GetContractBin()},
+			{Name: "SFC", Address: sfc.ContractAddress, Code: sfc.GetContractBin()},
+			{Name: "EvmWriter", Address: evmwriter.ContractAddress, Code: []byte{0}}, // non-zero code for a pre-compiled contract
+			{
+				Name:      "HistoryStorage",
+				ConfigKey: "HISTORY_STORAGE_ADDRESS",
+				Address:   params.HistoryStorageAddress,
+				Code:      params.HistoryStorageCode,
+				enabled:   func(u opera.Upgrades) bool { return u.Allegro },
+			},
 		},
-	},
-	proxied(
-		"GasSubsidiesRegistry",
-		"GAS_SUBSIDY_REGISTRY_ADDRESS",
-		subsidiesRegistry.GetAddress(),
-		subsidiesRegistry.GetImplementationAddress(),
-		subsidiesRegistry.GetCode(),
-		func(u opera.Upgrades) bool { return u.GasSubsidies },
-	),
-	proxied(
-		"PriorityRegistry",
-		"TRANSACTION_PRIORITY_REGISTRY_ADDRESS",
-		priorityRegistry.GetAddress(),
-		priorityRegistry.GetImplementationAddress(),
-		priorityRegistry.GetCode(),
-		func(u opera.Upgrades) bool { return u.TransactionPriorities },
-	),
-	proxied(
-		"FreezeRegistry",
-		"ACCOUNT_FREEZE_REGISTRY_ADDRESS",
-		freezeRegistry.GetAddress(),
-		freezeRegistry.GetImplementationAddress(),
-		freezeRegistry.GetCode(),
-		func(u opera.Upgrades) bool { return u.AccountFreeze },
-	),
-)
+		proxied(
+			"GasSubsidiesRegistry",
+			"GAS_SUBSIDY_REGISTRY_ADDRESS",
+			subsidiesRegistry.GetAddress(),
+			subsidiesRegistry.GetImplementationAddress(),
+			subsidiesRegistry.GetCode(),
+			func(u opera.Upgrades) bool { return u.GasSubsidies },
+		),
+		proxied(
+			"PriorityRegistry",
+			"TRANSACTION_PRIORITY_REGISTRY_ADDRESS",
+			priorityRegistry.GetAddress(),
+			priorityRegistry.GetImplementationAddress(),
+			priorityRegistry.GetCode(),
+			func(u opera.Upgrades) bool { return u.TransactionPriorities },
+		),
+		proxied(
+			"FreezeRegistry",
+			"ACCOUNT_FREEZE_REGISTRY_ADDRESS",
+			freezeRegistry.GetAddress(),
+			freezeRegistry.GetImplementationAddress(),
+			freezeRegistry.GetCode(),
+			func(u opera.Upgrades) bool { return u.AccountFreeze },
+		),
+	)
+}
 
 var byAddress = func() map[common.Address]Contract {
-	res := make(map[common.Address]Contract, len(all))
-	for _, c := range all {
+	contracts := all()
+	res := make(map[common.Address]Contract, len(contracts))
+	for _, c := range contracts {
 		if !c.fakeNetOnly {
 			res[c.Address] = c
 		}
@@ -106,7 +109,7 @@ var byAddress = func() map[common.Address]Contract {
 // Active returns copies of the contracts enabled by the given upgrades.
 func Active(upgrades opera.Upgrades) []Contract {
 	var res []Contract
-	for _, c := range all {
+	for _, c := range all() {
 		if c.enabled == nil || c.enabled(upgrades) {
 			c.Code = bytes.Clone(c.Code)
 			c.Storage = maps.Clone(c.Storage)
