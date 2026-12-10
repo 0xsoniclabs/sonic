@@ -210,13 +210,15 @@ func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T)
 		proxyAccount   = common.Address{0x4}
 		implementation = common.Address{0x5}
 	)
+	moveProxy := proxyAccount.Hex() + " cannot move S"
 	freezes := map[string]struct {
-		proxyFrozen, implementationFrozen, expectFrozen bool
+		proxyFrozen, implementationFrozen bool
+		expectMove                        string
 	}{
-		"neither frozen":        {false, false, false},
-		"proxy frozen":          {true, false, true},
-		"implementation frozen": {false, true, false},
-		"both frozen":           {true, true, true},
+		"neither frozen":        {false, false, ""},
+		"proxy frozen":          {true, false, moveProxy},
+		"implementation frozen": {false, true, ""},
+		"both frozen":           {true, true, moveProxy},
 	}
 	calls := map[string]struct {
 		value uint64
@@ -250,7 +252,7 @@ func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T)
 
 					_, _, err := evm.Call(caller, proxyAccount, nil, vm.NewGasBudget(100_000, 0), uint256.NewInt(call.value))
 					require.NoError(t, err)
-					require.Equal(t, freeze.expectFrozen, db.frozenMoved)
+					require.Equal(t, freeze.expectMove, db.frozenMove)
 				})
 			}
 		})
