@@ -923,6 +923,7 @@ func setExpectedStateCalls(mockState *state.MockStateDB) {
 	mockState.EXPECT().Snapshot().AnyTimes()
 	mockState.EXPECT().Exist(any).Return(true).AnyTimes()
 	mockState.EXPECT().SetTxContext(any, any, any).AnyTimes()
+	mockState.EXPECT().Copy().Return(mockState).AnyTimes()
 	mockState.EXPECT().Release().AnyTimes()
 	mockState.EXPECT().GetCode(any).Return(nil).AnyTimes()
 	mockState.EXPECT().Witness().AnyTimes()
@@ -1187,7 +1188,7 @@ func TestAPI_EIP2935_InvokesHistoryStorageContract(t *testing.T) {
 		}
 
 		// querying state at tx 1 requires executing tx 0
-		_, _, err := stateAtTransaction(t.Context(), block, 1, backend)
+		_, _, _, err := stateAtTransaction(t.Context(), block, 1, backend)
 		require.NoError(t, err)
 	}
 
@@ -1252,6 +1253,7 @@ func TestAPI_EIP2935_InvokesHistoryStorageContract(t *testing.T) {
 	}
 
 	expectedTraceReplayBlock := func(mockState *state.MockStateDB) {
+		mockState.EXPECT().Copy().Return(mockState)
 		mockState.EXPECT().SetTxContext(gomock.Any(), gomock.Any(), gomock.Any())
 		mockState.EXPECT().GetCode(sender).Return([]byte{})
 		mockState.EXPECT().GetNonce(sender).Return(uint64(0))
@@ -1292,6 +1294,7 @@ func TestAPI_EIP2935_InvokesHistoryStorageContract(t *testing.T) {
 		"StateAtTransaction sonic": {
 			upgrades: opera.GetSonicUpgrades(),
 			setupStateDb: func(mockState *state.MockStateDB) {
+				mockState.EXPECT().Copy().Return(mockState)
 				mockState.EXPECT().SetTxContext(gomock.Any(), gomock.Any(), gomock.Any())
 				mockState.EXPECT().GetCode(sender).Return([]byte{})
 				mockState.EXPECT().GetNonce(sender).Return(uint64(0))
@@ -1304,6 +1307,7 @@ func TestAPI_EIP2935_InvokesHistoryStorageContract(t *testing.T) {
 		"StateAtTransaction allegro": {
 			upgrades: opera.GetAllegroUpgrades(),
 			setupStateDb: func(mockState *state.MockStateDB) {
+				mockState.EXPECT().Copy().Return(mockState)
 				mockState.EXPECT().SetTxContext(gomock.Any(), gomock.Any(), gomock.Any())
 				mockState.EXPECT().GetCode(sender).Return([]byte{})
 				mockState.EXPECT().GetNonce(sender).Return(uint64(0))
@@ -1426,6 +1430,9 @@ func TestStateAtTransaction_ReleasesStateOnTxAsMessageError(t *testing.T) {
 
 	mockState := state.NewMockStateDB(ctrl)
 	mockState.EXPECT().Release()
+	freezeState := state.NewMockStateDB(ctrl)
+	freezeState.EXPECT().Release()
+	mockState.EXPECT().Copy().Return(freezeState)
 
 	backend := NewMockBackend(ctrl)
 	backend.EXPECT().GetNetworkRules(gomock.Any(), gomock.Any()).
@@ -1436,7 +1443,7 @@ func TestStateAtTransaction_ReleasesStateOnTxAsMessageError(t *testing.T) {
 		DoAndReturn(makeTestEVM(opera.GetSonicUpgrades())).AnyTimes()
 	backend.EXPECT().ChainConfig(gomock.Any()).AnyTimes().Return(makeChainConfig(opera.GetSonicUpgrades()))
 
-	msg, statedb, err := stateAtTransaction(t.Context(), block, 1, backend)
+	msg, statedb, _, err := stateAtTransaction(t.Context(), block, 1, backend)
 	require.Error(t, err)
 	require.Nil(t, msg)
 	require.Nil(t, statedb)
@@ -1499,7 +1506,7 @@ func TestStateAtTransaction_ReleasesStateOnPreBlockSystemCallsError(t *testing.T
 	block := newTracingTestBlock(types.NewTx(&types.LegacyTx{}), types.NewTx(&types.LegacyTx{}))
 	backend, _ := newTracingTestBackend(t, block, errors.New("network rules error"))
 
-	msg, statedb, err := stateAtTransaction(t.Context(), block, 1, backend)
+	msg, statedb, _, err := stateAtTransaction(t.Context(), block, 1, backend)
 	require.ErrorContains(t, err, "network rules error")
 	require.Nil(t, msg)
 	require.Nil(t, statedb)
@@ -1511,11 +1518,14 @@ func TestStateAtTransaction_RejectsEarlierTransactionsOfFrozenSenders(t *testing
 	require.NoError(t, err)
 	frozen := crypto.PubkeyToAddress(key.PublicKey)
 	tx := types.MustSignNewTx(key, types.LatestSignerForChainID(big.NewInt(250)), &types.LegacyTx{To: &common.Address{0x3}, Gas: 21_000})
-	stateDb := state.NewMockStateDB(gomock.NewController(t))
-	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	ctrl := gomock.NewController(t)
+	stateDb, blockStart := state.NewMockStateDB(ctrl), state.NewMockStateDB(ctrl)
+	blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	blockStart.EXPECT().Release()
+	stateDb.EXPECT().Copy().Return(blockStart)
 	backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, nil)
 
-	_, _, err = stateAtTransaction(t.Context(), newTracingTestBlock(tx, tx), 1, backend)
+	_, _, _, err = stateAtTransaction(t.Context(), newTracingTestBlock(tx, tx), 1, backend)
 	require.ErrorContains(t, err, "account is frozen: "+frozen.Hex()+" cannot send transactions")
 }
 
@@ -1550,6 +1560,22 @@ func TestTraceBlock_Errors(t *testing.T) {
 	}
 }
 
+func TestTraceBlock_RejectsTransactionsOfSendersFrozenAtTheBlockStart(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	frozen := crypto.PubkeyToAddress(key.PublicKey)
+	tx := types.MustSignNewTx(key, types.LatestSignerForChainID(big.NewInt(250)), &types.LegacyTx{To: &common.Address{0x3}, Gas: 21_000})
+	ctrl := gomock.NewController(t)
+	stateDb, blockStart := state.NewMockStateDB(ctrl), state.NewMockStateDB(ctrl)
+	blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	blockStart.EXPECT().Release()
+	stateDb.EXPECT().Copy().Return(blockStart)
+	backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, nil)
+
+	_, err = NewPublicDebugAPI(backend, 10000, 10000, false).traceBlock(t.Context(), newTracingTestBlock(tx), &tracers.TraceConfig{})
+	require.ErrorContains(t, err, "account is frozen: "+frozen.Hex()+" cannot send transactions")
+}
+
 func TestReplayBlock_PreBlockSystemCallsError(t *testing.T) {
 	block := newTracingTestBlock(types.NewTx(&types.LegacyTx{}))
 	backend, _ := newTracingTestBackend(t, block, errors.New("network rules error"))
@@ -1568,8 +1594,11 @@ func TestReplayBlock_ReplaysTransactionsOfFrozenSendersAsFailed(t *testing.T) {
 		types.MustSignNewTx(key, signer, &types.LegacyTx{Nonce: 0, To: &common.Address{0x3}, Gas: 21_000}),
 		types.MustSignNewTx(key, signer, &types.LegacyTx{Nonce: 1, To: &common.Address{0x3}, Gas: 21_000}),
 	)
-	stateDb := state.NewMockStateDB(gomock.NewController(t))
-	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1}).Times(2)
+	ctrl := gomock.NewController(t)
+	stateDb, blockStart := state.NewMockStateDB(ctrl), state.NewMockStateDB(ctrl)
+	blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1}).Times(2)
+	blockStart.EXPECT().Release()
+	stateDb.EXPECT().Copy().Return(blockStart)
 	backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, nil)
 	backend.EXPECT().GetReceiptsByNumber(gomock.Any(), rpc.BlockNumber(5)).Return(types.Receipts{{}, {TransactionIndex: 1}}, nil)
 
@@ -1620,6 +1649,9 @@ func newTracingTestBackend(
 
 	mockState := state.NewMockStateDB(ctrl)
 	mockState.EXPECT().Release().Times(1)
+	freezeState := state.NewMockStateDB(ctrl)
+	freezeState.EXPECT().Release()
+	mockState.EXPECT().Copy().Return(freezeState)
 
 	backend := NewMockBackend(ctrl)
 	if rulesErr != nil {
@@ -2399,8 +2431,12 @@ func TestCapMaxGas_IsUpgradesAware(t *testing.T) {
 
 func TestDoCall_SkipsPreArgsOfFrozenSenders(t *testing.T) {
 	frozen := common.Address{0x2}
-	stateDb := state.NewMockStateDB(gomock.NewController(t))
-	stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	ctrl := gomock.NewController(t)
+	stateDb, blockStart := state.NewMockStateDB(ctrl), state.NewMockStateDB(ctrl)
+	blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), gomock.Any()).AnyTimes()
+	blockStart.EXPECT().Release()
+	stateDb.EXPECT().Copy().Return(blockStart)
 	charged := false
 	stateDb.EXPECT().SubBalance(frozen, gomock.Any(), gomock.Any()).Do(func(common.Address, *uint256.Int, tracing.BalanceChangeReason) { charged = true }).AnyTimes()
 	test := gasPriceTestCases["no overrides"]
@@ -2442,8 +2478,49 @@ func TestCalls_RejectFrozenSenders(t *testing.T) {
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			stateDb := state.NewMockStateDB(gomock.NewController(t))
-			stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1}).AnyTimes()
+			stateDb.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(frozen)).Return(common.Hash{31: 1}, common.Hash{31: 1}).AnyTimes()
 			stateDb.EXPECT().Copy().Return(stateDb).AnyTimes()
+			backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, gasPriceAndBaseFeeCode)
+
+			require.ErrorContains(t, call(backend), "account is frozen: "+frozen.Hex()+" cannot send transactions")
+		})
+	}
+}
+
+func TestTraceCalls_ApplyStateOverridesToTheBlockStartTheFreezeChecksRead(t *testing.T) {
+	frozen := common.Address{0x2}
+	args := gasPriceTestCases["no overrides"].args(frozen, gasPriceTestContract)
+	block := rpc.BlockNumberOrHashWithNumber(1)
+	slot, value := freeze_registry.GetFrozenPositionSlot(frozen), common.Hash{31: 1}
+	config := &TraceCallConfig{StateOverrides: &StateOverride{
+		freeze_registry.GetAddress(): OverrideAccount{StateDiff: &map[common.Hash]common.Hash{slot: value}},
+	}}
+	calls := map[string]func(*MockBackend) error{
+		"debug_traceCall": func(b *MockBackend) error {
+			_, err := NewPublicDebugAPI(b, 10000, 10000, false).TraceCall(t.Context(), args, block, config)
+			return err
+		},
+		"trace_call": func(b *MockBackend) error {
+			_, err := NewPublicTxTraceAPI(b, 10000, 10000).Call(t.Context(), args, []string{TraceTypeTrace}, block, config)
+			return err
+		},
+		"trace_callMany": func(b *MockBackend) error {
+			_, err := NewPublicTxTraceAPI(b, 10000, 10000).CallMany(t.Context(), []CallRequest{{Args: args, TraceTypes: []string{TraceTypeTrace}}}, block, config)
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			stateDb, blockStart := state.NewMockStateDB(ctrl), state.NewMockStateDB(ctrl)
+			gomock.InOrder(
+				blockStart.EXPECT().SetState(freeze_registry.GetAddress(), slot, value),
+				blockStart.EXPECT().EndTransaction(),
+				blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), slot).Return(value, value),
+			)
+			blockStart.EXPECT().Release()
+			stateDb.EXPECT().Copy().Return(blockStart)
+			stateDb.EXPECT().SetState(freeze_registry.GetAddress(), slot, value)
 			backend := newCallTestBackend(t, stateDb, big.NewInt(0), gasPriceTestContract, gasPriceAndBaseFeeCode)
 
 			require.ErrorContains(t, call(backend), "account is frozen: "+frozen.Hex()+" cannot send transactions")

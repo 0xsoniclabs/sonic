@@ -114,7 +114,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Empty(t, content["pending"])
 	})
 
-	t.Run("freeze applies from the transaction after the freezing one", func(t *testing.T) {
+	t.Run("freeze applies from the block after the freezing one", func(t *testing.T) {
 		sender := tests.MakeAccountWithBalance(t, net, oneS)
 		account := tests.NewAccount().Address()
 		abi, err := freeze_registry.RegistryMetaData.GetAbi()
@@ -136,14 +136,18 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		receipts, err := net.GetReceipts([]common.Hash{freezing.Hash(), payment.Hash()})
 		require.NoError(t, err)
 		require.Equal(t, receipts[0].BlockNumber, receipts[1].BlockNumber)
-		require.Equal(t, []uint64{types.ReceiptStatusSuccessful, types.ReceiptStatusFailed}, []uint64{receipts[0].Status, receipts[1].Status})
-		// the freezing transaction still pays account, as its own freeze does not apply to it
-		require.Equal(t, big.NewInt(1), balanceOf(t, client, account))
+		// the freeze does not apply in its own block, so both pay account
+		require.Equal(t, []uint64{types.ReceiptStatusSuccessful, types.ReceiptStatusSuccessful}, []uint64{receipts[0].Status, receipts[1].Status})
+		require.Equal(t, big.NewInt(2), balanceOf(t, client, account))
 
-		// tracing the payment replays the freeze before it
+		// tracing the payment replays the freeze before it, which does not apply either
 		var trace map[string]any
 		require.NoError(t, client.Client().Call(&trace, "debug_traceTransaction", payment.Hash(), map[string]any{"tracer": "callTracer"}))
-		require.Equal(t, "account is frozen: "+account.Hex()+" cannot move S", trace["revertReason"])
+		require.NotContains(t, trace, "error")
+
+		receipt, err := net.Run(valueTransfer(t, net, sender, account))
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
 	})
 
 	t.Run("native S sent to a frozen account fails", func(t *testing.T) {
@@ -795,7 +799,7 @@ func TestAccountFreeze_BundledTransactions(t *testing.T) {
 		}
 	})
 
-	t.Run("freeze earlier in the same block rolls a bundle back", func(t *testing.T) {
+	t.Run("freeze earlier in the same block does not apply to a bundle", func(t *testing.T) {
 		account := tests.MakeAccountWithBalance(t, net, oneS)
 		// one sender sends both, as a block keeps only the order of the
 		// transactions of a sender
@@ -816,7 +820,7 @@ func TestAccountFreeze_BundledTransactions(t *testing.T) {
 		info, err := testbundles.WaitForBundleExecution(t.Context(), client.Client(), plan.Hash())
 		require.NoError(t, err)
 		require.EqualValues(t, receipt.BlockNumber.Uint64(), info.Block)
-		require.Zero(t, info.Count)
+		require.EqualValues(t, 1, info.Count)
 	})
 }
 
@@ -1282,7 +1286,7 @@ func TestAccountFreeze_RPCAppliesTheFreezeOnlyWhileEnabled(t *testing.T) {
 	overrides := map[string]any{
 		freeze_registry.GetAddress().Hex(): map[string]any{
 			"nonce":     "0x1", // keeps the registry from being empty while the feature is disabled
-			"stateDiff": map[string]any{freeze_registry.GetFrozenSlot(frozen).Hex(): common.BytesToHash([]byte{1}).Hex()},
+			"stateDiff": map[string]any{freeze_registry.GetFrozenPositionSlot(frozen).Hex(): common.BytesToHash([]byte{1}).Hex()},
 		},
 		sender.Hex(): map[string]any{"balance": oneS},
 		frozen.Hex(): map[string]any{"balance": oneS},

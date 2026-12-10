@@ -83,6 +83,7 @@ func validateTx(
 	state state.StateDB, // Although this can be retrieved from chain, it's passed explicitly to avoid extra db-pool accesses
 	isSponsored utils.TransactionCheckFunc,
 	bundleEvaluator BundleEvaluator,
+	freezeChecker *freeze.CachedRegistryChecker, // loaded by bundle trial runs
 	signer types.Signer,
 ) error {
 
@@ -113,7 +114,7 @@ func validateTx(
 		return err
 	}
 
-	if err := validateBundleTransactions(tx, netRules, chain, bundleEvaluator, state, signer); err != nil {
+	if err := validateBundleTransactions(tx, netRules, chain, bundleEvaluator, freezeChecker, state, signer); err != nil {
 		return err
 	}
 
@@ -512,6 +513,7 @@ func validateBundleTransactions(
 	netRules NetworkRules,
 	chainState StateReader,
 	bundleEvaluator BundleEvaluator,
+	freezeChecker *freeze.CachedRegistryChecker,
 	// Although state can be retrieved from chain, it is passed explicitly to avoid extra db-pool accesses
 	stateDb state.StateDB,
 	signer types.Signer,
@@ -523,6 +525,7 @@ func validateBundleTransactions(
 		stateDb,
 		signer,
 		bundleEvaluator,
+		freezeChecker,
 	)
 }
 
@@ -533,6 +536,7 @@ func validateBundleTransactionsInternal(
 	stateDb state.StateDB,
 	signer types.Signer,
 	bundleEvaluator BundleEvaluator,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) error {
 
 	// Before brio, envelopes and bundle-only marks are regular tx content.
@@ -587,7 +591,7 @@ func validateBundleTransactionsInternal(
 	}
 
 	// Check that the bundle is executable.
-	state := bundleEvaluator.GetBundleState(getBundleStateAdaptor{chainState}, stateDb, tx)
+	state := bundleEvaluator.GetBundleState(getBundleStateAdaptor{chainState}, stateDb, tx, freezeChecker)
 	if !state.Executable {
 		err := ErrBundleNonExecutable
 		for _, reason := range state.Reasons {

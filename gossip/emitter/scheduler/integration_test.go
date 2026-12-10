@@ -20,6 +20,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/ethereum/go-ethereum/common"
@@ -45,7 +46,7 @@ func TestIntegration_NoTransactions_ProducesAnEmptySchedule(t *testing.T) {
 	chain.EXPECT().StateDB().Return(state)
 	state.EXPECT().Release()
 
-	scheduler := NewScheduler(chain)
+	scheduler := NewScheduler(chain, new(freeze.CachedRegistryChecker))
 	require.Empty(t, scheduler.Schedule(
 		t.Context(),
 		&BlockInfo{},
@@ -97,7 +98,7 @@ func TestIntegration_OneTransactions_ProducesScheduleWithOneTransaction(t *testi
 		}),
 	}
 
-	schedule := NewScheduler(chain).Schedule(
+	schedule := NewScheduler(chain, new(freeze.CachedRegistryChecker)).Schedule(
 		t.Context(),
 		&BlockInfo{
 			GasLimit: 100_000_000,

@@ -1533,7 +1533,7 @@ func TestValidateTx_RejectsTx_whenNetworkValidationFails(t *testing.T) {
 
 			rules := NetworkRules{}
 
-			err := validateTx(types.NewTx(tx), opts, rules, nil, nil, nil, nil, nil)
+			err := validateTx(types.NewTx(tx), opts, rules, nil, nil, nil, nil, nil, nil)
 			require.Error(t, err)
 		})
 	}
@@ -1590,6 +1590,7 @@ func TestValidateTx_RejectsTx_WhenStaticValidationFails(t *testing.T) {
 				state,
 				expectNoSubsidies(t),
 				expectNoBundleTransaction(ctrl),
+				nil,
 				signer)
 			require.Error(t, err)
 		})
@@ -1649,6 +1650,7 @@ func TestValidateTx_RejectsTx_WhenBlockValidationFails(t *testing.T) {
 				state,
 				expectNoSubsidies(t),
 				expectNoBundleTransaction(ctrl),
+				nil,
 				signer,
 			)
 			require.Error(t, err)
@@ -1714,6 +1716,7 @@ func TestValidateTx_RejectsTx_WhenPoolValidationFails(t *testing.T) {
 				state,
 				expectNoSubsidies(t),
 				expectNoBundleTransaction(ctrl),
+				nil,
 				signer)
 			require.Error(t, err)
 		})
@@ -1780,6 +1783,7 @@ func TestValidateTx_RejectsTx_WhenStateValidationFails(t *testing.T) {
 				state,
 				expectNoSubsidies(t),
 				expectNoBundleTransaction(ctrl),
+				nil,
 				signer,
 			)
 			require.Error(t, err)
@@ -1820,6 +1824,7 @@ func TestValidateTx_RejectsTx_WhenBundleTransactionValidationFails(t *testing.T)
 		},
 		chain,
 		state,
+		nil,
 		nil,
 		nil,
 		signer,
@@ -1898,6 +1903,7 @@ func TestValidateTx_AcceptsZeroGasPriceTransactions_WhenSubsidiesAreEnabled(t *t
 				state,
 				acceptAnySponsorshipRequest,
 				acceptAnyBundleTransaction(ctrl),
+				nil,
 				signer,
 			)
 			require.NoError(t, err)
@@ -1912,6 +1918,7 @@ func TestValidateTx_AcceptsZeroGasPriceTransactions_WhenSubsidiesAreEnabled(t *t
 				state,
 				acceptAnySponsorshipRequest,
 				acceptAnyBundleTransaction(ctrl),
+				nil,
 				signer,
 			)
 			require.Error(t, err)
@@ -2043,7 +2050,7 @@ func Test_validateBundleTransactions_AcceptNonBundleTransactions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require := require.New(t)
 			require.False(bundle.IsEnvelope(tx))
-			require.NoError(validateBundleTransactions(tx, NetworkRules{}, nil, nil, nil, nil))
+			require.NoError(validateBundleTransactions(tx, NetworkRules{}, nil, nil, nil, nil, nil))
 		})
 	}
 }
@@ -2063,7 +2070,7 @@ func Test_validateBundleTransactions_RejectsBundleOnlyTxApprovingMultiplePlans(t
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := validateBundleTransactions(tx, NetworkRules{brio: test.brio}, nil, nil, nil, nil)
+			err := validateBundleTransactions(tx, NetworkRules{brio: test.brio}, nil, nil, nil, nil, nil)
 			if test.rejected {
 				require.ErrorIs(t, err, ErrBundleTransactionInvalid)
 				require.ErrorContains(t, err, "approves multiple execution plans")
@@ -2108,7 +2115,7 @@ func Test_validateBundleTransactions_RespectNetworkRules(t *testing.T) {
 			state := state.NewMockStateDB(ctrl)
 			state.EXPECT().HasBundleRecentlyBeenProcessed(gomock.Any()).Return(true).AnyTimes()
 
-			err := validateBundleTransactions(bundle, test.rules, nil, nil, state, signer)
+			err := validateBundleTransactions(bundle, test.rules, nil, nil, nil, state, signer)
 			require.ErrorIs(err, test.expectedError)
 		})
 	}
@@ -2128,7 +2135,7 @@ func Test_validateBundleTransactions_ReturnsErrorWithMalformedEnvelope(t *testin
 		transactionBundles: true,
 	}
 
-	err := validateBundleTransactions(malformedBundle, bundlesEnabled, nil, nil, nil, nil)
+	err := validateBundleTransactions(malformedBundle, bundlesEnabled, nil, nil, nil, nil, nil)
 	require.ErrorIs(err, ErrBundleTransactionInvalid)
 }
 
@@ -2154,7 +2161,7 @@ func Test_validateBundleTransactions_RejectsRecentlyProcessedBundles(t *testing.
 
 	state.EXPECT().HasBundleRecentlyBeenProcessed(plan.Hash()).Return(true)
 
-	err = validateBundleTransactions(envelope, bundlesEnabled, nil, nil, state, signer)
+	err = validateBundleTransactions(envelope, bundlesEnabled, nil, nil, nil, state, signer)
 	require.ErrorIs(err, ErrBundleAlreadyProcessed)
 }
 
@@ -2175,7 +2182,7 @@ func Test_validateBundleTransactions_RejectsBundlesWithBareTransactionRoot(t *te
 		transactionBundles: true,
 	}
 
-	err = validateBundleTransactions(envelope, bundlesEnabled, nil, nil, state, signer)
+	err = validateBundleTransactions(envelope, bundlesEnabled, nil, nil, nil, state, signer)
 	require.ErrorIs(t, err, ErrBundleTransactionInvalid)
 	require.ErrorContains(t, err, "execution plan root must be a group")
 }
@@ -2233,6 +2240,7 @@ func Test_validateBundleTransactionsInternal_EvaluatesBundleUsingGetBundleState(
 				stateDb,
 				signer,
 				returnBundleState(ctrl, test.bundleState),
+				nil,
 			)
 
 			if test.expectedErr != nil {
@@ -2271,6 +2279,7 @@ func Test_validateBundleTransactionsInternal_AccumulatesRejectionReasons(t *test
 		stateDb,
 		signer,
 		returnBundleState(ctrl, BundleState{Reasons: reasons}),
+		nil,
 	)
 	require.ErrorIs(t, err, ErrBundleNonExecutable)
 	for _, reason := range reasons {
@@ -2393,6 +2402,7 @@ func TestValidateTx_AllowsSponsoredZeroGasPriceTransactions_WhenSubsidiesAreFund
 				state,
 				subsidiesChecker,
 				acceptAnyBundleTransaction(ctrl),
+				nil,
 				signer,
 			)
 			if test.isSponsored {
@@ -2469,6 +2479,7 @@ func TestValidateTx_Success(t *testing.T) {
 				state,
 				expectNoSubsidies(t),
 				acceptAnyBundleTransaction(ctrl),
+				nil,
 				signer,
 			)
 			require.NoError(t, err)
@@ -2579,7 +2590,7 @@ func expectNoBundleTransaction(ctrl *gomock.Controller) BundleEvaluator {
 
 func acceptAnyBundleTransaction(ctrl *gomock.Controller) BundleEvaluator {
 	mock := NewMockBundleEvaluator(ctrl)
-	mock.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any()).
+	mock.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(BundleState{Executable: true}).
 		AnyTimes()
 	return mock
@@ -2587,7 +2598,7 @@ func acceptAnyBundleTransaction(ctrl *gomock.Controller) BundleEvaluator {
 
 func returnBundleState(ctrl *gomock.Controller, state BundleState) BundleEvaluator {
 	mock := NewMockBundleEvaluator(ctrl)
-	mock.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any()).
+	mock.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(state).
 		AnyTimes()
 	return mock
@@ -2640,7 +2651,7 @@ func Test_validateBundleTransactions_RejectsBundleOnlyTransactionsOfProcessedBun
 				Return(test.processed).AnyTimes()
 
 			err := validateBundleTransactions(
-				bundleOnlyTx, test.rules, nil, nil, state, signer,
+				bundleOnlyTx, test.rules, nil, nil, nil, state, signer,
 			)
 			if test.expectedErr == nil {
 				require.NoError(t, err)
@@ -2657,7 +2668,7 @@ func Test_validateBundleTransactions_RejectsBundleOnlyTransactionsApprovingNoPla
 	})
 	rules := NetworkRules{brio: true, transactionBundles: true}
 
-	err := validateBundleTransactions(tx, rules, nil, nil, nil, nil)
+	err := validateBundleTransactions(tx, rules, nil, nil, nil, nil, nil)
 	require.ErrorIs(t, err, ErrBundleOnlyWithoutPlan)
 }
 

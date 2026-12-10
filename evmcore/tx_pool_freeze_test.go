@@ -143,7 +143,11 @@ func TestTxPool_AccountFreeze_AppliesRegistryOnlyWhileEnabled(t *testing.T) {
 	frozen := crypto.PubkeyToAddress(key.PublicKey)
 	db := newTestTxPoolStateDb()
 	db.storage = map[common.Address]map[common.Hash]common.Hash{
-		freezeregistry.GetAddress(): {freezeregistry.GetFrozenSlot(frozen): {31: 1}},
+		freezeregistry.GetAddress(): {
+			freezeregistry.GetFrozenListLengthSlot():     {31: 1},
+			freezeregistry.GetFrozenListSlot(0):          common.BytesToHash(frozen.Bytes()),
+			freezeregistry.GetFrozenPositionSlot(frozen): {31: 1},
+		},
 	}
 	chain := accountFreezeTestBlockChain{NewTestBlockChain(db), new(atomic.Bool)}
 	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
@@ -156,10 +160,10 @@ func TestTxPool_AccountFreeze_AppliesRegistryOnlyWhileEnabled(t *testing.T) {
 	require.Equal(t, 1, pending)
 
 	chain.accountFreeze.Store(true)
-	require.ErrorIs(t, pool.AddLocal(transaction(1, 100_000, key)), ErrFrozenAccount)
 	<-pool.requestReset(nil, nil)
 	pending, _ = pool.Stats()
 	require.Zero(t, pending)
+	require.ErrorIs(t, pool.AddLocal(transaction(1, 100_000, key)), ErrFrozenAccount)
 }
 
 func TestTxPool_AccountFreeze_ChecksWithTheCurrentUpgrades(t *testing.T) {
@@ -168,7 +172,31 @@ func TestTxPool_AccountFreeze_ChecksWithTheCurrentUpgrades(t *testing.T) {
 	chain.accountFreeze.Store(true)
 	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
 	defer pool.Stop()
-	require.Equal(t, freeze.NewRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), pool.freezeCheckerFactory(db))
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	checker := pool.loadFreezeChecker(db)
+	require.Same(t, &pool.freezeChecker, checker)
+	require.Equal(t, freeze.NewCachedRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), checker)
+}
+
+func TestTxPool_AccountFreeze_LoadsTheCheckerOncePerHead(t *testing.T) {
+	pool, key := setupTxPool()
+	defer pool.Stop()
+	loads := atomic.Int32{}
+	pool.mu.Lock()
+	pool.loadFreezeChecker = func(state.StateDB) freeze.Checker {
+		loads.Add(1)
+		return &pool.freezeChecker
+	}
+	pool.mu.Unlock()
+	testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), big.NewInt(1_000_000))
+
+	for nonce := range uint64(3) {
+		require.NoError(t, pool.AddLocal(transaction(nonce, 100_000, key)))
+	}
+	require.Zero(t, loads.Load())
+	<-pool.requestReset(nil, nil)
+	require.Equal(t, int32(1), loads.Load())
 }
 
 // setupAccountFreezeTxPool is setupTxPool with freeze status reported by checker.
@@ -181,7 +209,8 @@ func setupAccountFreezeTxPool(checker freeze.Checker) (*TxPool, *ecdsa.PrivateKe
 func setFreezeChecker(pool *TxPool, checker freeze.Checker) {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
-	pool.freezeCheckerFactory = func(state.StateDB) freeze.Checker { return checker }
+	pool.loadFreezeChecker = func(state.StateDB) freeze.Checker { return checker }
+	pool.headFreezeChecker = checker
 }
 
 type accountFreezeTestBlockChain struct {

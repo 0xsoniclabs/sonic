@@ -52,7 +52,8 @@ const (
 func TestSimulateV1_EmptyBlock_ReturnsOneBlockWithNoCalls(t *testing.T) {
 	f := newSimulateV1Helper(t)
 	f.mockState.EXPECT().GetStateHash().Return(common.Hash{})
-	f.mockState.EXPECT().Release()
+	f.mockState.EXPECT().Copy().Return(f.mockState)
+	f.mockState.EXPECT().Release().Times(2)
 
 	results, err := f.api.SimulateV1(context.Background(), simOpts{BlockStateCalls: []simBlock{{}}}, &f.blkNr)
 
@@ -239,7 +240,10 @@ func TestSimulateV1_RejectsFrozenSendersAsInvalidParams(t *testing.T) {
 	setup.upgrades.AccountFreeze = true
 	f := newSimulateV1HelperWith(t, setup)
 	from := common.Address{1}
-	f.mockState.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(from)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	blockStart := state.NewMockStateDB(gomock.NewController(t))
+	blockStart.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(from)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	blockStart.EXPECT().Release()
+	f.mockState.EXPECT().Copy().Return(blockStart)
 	setExpectedStateCalls(f.mockState)
 	opts := simOpts{BlockStateCalls: []simBlock{{Calls: []TransactionArgs{{From: &from}}}}}
 
@@ -378,9 +382,10 @@ func TestSimulateV1_FailsWithoutNetworkRules(t *testing.T) {
 
 func TestSimulateV1_MultipleBlocks_ReturnsResultsPerBlock(t *testing.T) {
 	f := newSimulateV1Helper(t)
-	// Two empty blocks: GetStateHash is called once per block.
+	// Two empty blocks: GetStateHash and Copy are called once per block.
 	f.mockState.EXPECT().GetStateHash().Return(common.Hash{}).Times(2)
-	f.mockState.EXPECT().Release()
+	f.mockState.EXPECT().Copy().Return(f.mockState).Times(2)
+	f.mockState.EXPECT().Release().Times(3)
 
 	results, err := f.api.SimulateV1(context.Background(), simOpts{BlockStateCalls: []simBlock{{}, {}}}, &f.blkNr)
 
