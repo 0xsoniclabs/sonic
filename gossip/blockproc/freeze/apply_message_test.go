@@ -142,6 +142,8 @@ func TestApplyMessage_RejectsFrozenSenders(t *testing.T) {
 			nonce := uint64(0)
 			if test.expectErr == nil {
 				nonce = 1
+			} else {
+				require.EqualError(t, err, "account is frozen: "+test.from.Hex()+" cannot send transactions")
 			}
 			require.Equal(t, nonce, statedb.GetNonce(test.from))
 		})
@@ -205,16 +207,17 @@ func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
 		value        uint64
 		code         []byte
 		expectReason tracing.NonceChangeReason
+		expectMove   string
 	}{
-		"value to frozen":               {to: &frozenAccount, value: 1, expectReason: tracing.NonceChangeEoACall},
-		"value from frozen":             {to: &frozenAccount, code: payCode(other), expectReason: tracing.NonceChangeEoACall},
-		"creation at frozen":            {to: nil, value: 1, expectReason: tracing.NonceChangeContractCreator},
-		"selfdestruct to frozen":        {to: &other, code: selfdestructTo(frozenAccount), expectReason: tracing.NonceChangeEoACall},
-		"selfdestruct from frozen":      {to: &frozenAccount, code: selfdestructTo(other), expectReason: tracing.NonceChangeEoACall},
-		"contract ignoring the failure": {to: &other, code: payCode(frozenAccount), expectReason: tracing.NonceChangeEoACall},
-		"token transfer to frozen":      {to: &other, code: transferLog(other, frozenAccount), expectReason: tracing.NonceChangeEoACall},
-		"token transfer from frozen":    {to: &other, code: transferLog(frozenAccount, other), expectReason: tracing.NonceChangeEoACall},
-		"refund before the move":        {to: &other, code: refundThenPay, expectReason: tracing.NonceChangeEoACall},
+		"value to frozen":               {to: &frozenAccount, value: 1, expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"value from frozen":             {to: &frozenAccount, code: payCode(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"creation at frozen":            {to: nil, value: 1, expectReason: tracing.NonceChangeContractCreator, expectMove: created.Hex() + " cannot move S"},
+		"selfdestruct to frozen":        {to: &other, code: selfdestructTo(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"selfdestruct from frozen":      {to: &frozenAccount, code: selfdestructTo(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"contract ignoring the failure": {to: &other, code: payCode(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"token transfer to frozen":      {to: &other, code: transferLog(other, frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
+		"token transfer from frozen":    {to: &other, code: transferLog(frozenAccount, other), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
+		"refund before the move":        {to: &other, code: refundThenPay, expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -245,7 +248,7 @@ func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
 			require.True(t, IsFrozenRevert(result))
 			revertReason, err := abi.UnpackRevert(result.ReturnData)
 			require.NoError(t, err)
-			require.Equal(t, "account is frozen", revertReason)
+			require.Equal(t, "account is frozen: "+test.expectMove, revertReason)
 			require.Equal(t, before, balances())
 			require.Equal(t, common.Hash{}, statedb.GetState(other, common.Hash{}))
 			require.Empty(t, statedb.Logs())
@@ -291,14 +294,14 @@ func TestApplyMessage_ReportsTheFreezeRevertToTracers(t *testing.T) {
 			result := apply(t, evm, sender, &payer, 0, true)
 			require.Equal(t, []exit{
 				{depth: 1},
-				{depth: 0, reason: "account is frozen", err: vm.VMErrorFromErr(errFrozenRevert), reverted: true},
+				{depth: 0, reason: "account is frozen: " + moveS, err: vm.VMErrorFromErr(errFrozenRevert), reverted: true},
 			}, exits)
 			require.ErrorIs(t, exits[1].err, ErrFrozenAccount)
 			require.ErrorIs(t, exits[1].err, vm.ErrExecutionReverted)
 			require.EqualError(t, exits[1].err, vm.ErrExecutionReverted.Error())
 			reason, err := abi.UnpackRevert(result.ReturnData)
 			require.NoError(t, err)
-			require.Equal(t, "account is frozen", reason)
+			require.Equal(t, "account is frozen: "+moveS, reason)
 		})
 	}
 }
@@ -306,7 +309,7 @@ func TestApplyMessage_ReportsTheFreezeRevertToTracers(t *testing.T) {
 func TestApplyMessage_ReportsAContractRevertingLikeTheFreezeAsAPlainRevert(t *testing.T) {
 	target := common.Address{0x2}
 	evm, statedb := newEVMWithFrozenAccounts(t)
-	statedb.SetCode(target, revertWithCode(frozenRevertData), tracing.CodeChangeUnspecified)
+	statedb.SetCode(target, revertWithCode(frozenRevertData(moveS)), tracing.CodeChangeUnspecified)
 	var exitErr error
 	evm.Config.Tracer = &tracing.Hooks{OnExit: func(depth int, _ []byte, _ uint64, err error, _ bool) {
 		if depth == 0 {
@@ -336,18 +339,25 @@ func TestErrFrozenRevert_ReadsAsARevertOfTheFreeze(t *testing.T) {
 }
 
 func TestIsFrozenRevert_RecognizesTheResultOfTheFreeze(t *testing.T) {
-	otherReason := slices.Clone(frozenRevertData)
-	otherReason[len(otherReason)-1] ^= 1
+	frozen := frozenRevertData(moveS)
+	otherReason := frozenRevertData(moveS)
+	otherReason[4+64] ^= 1 // first letter of the reason
+	stringType, err := abi.NewType("string", "", nil)
+	require.NoError(t, err)
+	bareReason, err := abi.Arguments{{Type: stringType}}.Pack("account is frozen")
+	require.NoError(t, err)
+	bare := append(crypto.Keccak256([]byte("Error(string)"))[:4], bareReason...)
 	tests := map[string]struct {
 		result *core.ExecutionResult
 		want   bool
 	}{
 		"no result":      {result: nil},
-		"success":        {result: &core.ExecutionResult{ReturnData: frozenRevertData}},
-		"other error":    {result: &core.ExecutionResult{Err: vm.ErrOutOfGas, ReturnData: frozenRevertData}},
+		"success":        {result: &core.ExecutionResult{ReturnData: frozen}},
+		"other error":    {result: &core.ExecutionResult{Err: vm.ErrOutOfGas, ReturnData: frozen}},
 		"other reason":   {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted, ReturnData: otherReason}},
 		"no revert data": {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted}},
-		"freeze revert":  {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted, ReturnData: slices.Clone(frozenRevertData)}, want: true},
+		"freeze revert":  {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted, ReturnData: frozen}, want: true},
+		"bare reason":    {result: &core.ExecutionResult{Err: vm.ErrExecutionReverted, ReturnData: bare}, want: true},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

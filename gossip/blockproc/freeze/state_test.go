@@ -42,6 +42,8 @@ var (
 	unfrozenAccount = common.Address{0x2}
 	token           = common.Address{0x70}
 	optedOutToken   = common.Address{0x71}
+
+	moveS = frozenAccount.Hex() + " cannot move S"
 )
 
 // newState returns a state wrapped for frozen-move tracking in which
@@ -57,40 +59,40 @@ func newState(t *testing.T) (*StateDB, *state.StateDB) {
 	return Wrap(inner, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, inner)), inner
 }
 
-func TestStateDB_Snapshot_RecordsFrozenMoved(t *testing.T) {
+func TestStateDB_Snapshot_RecordsFrozenMove(t *testing.T) {
 	tests := map[string]struct {
-		moved bool
+		move string
 	}{
-		"not moved": {false},
-		"moved":     {true},
+		"not moved": {""},
+		"moved":     {moveS},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, _ := newState(t)
-			db.frozenMoved = test.moved
+			db.frozenMove = test.move
 			id := db.Snapshot()
-			require.Equal(t, map[int]bool{id: test.moved}, db.frozenMovedAt)
+			require.Equal(t, map[int]string{id: test.move}, db.frozenMoveAt)
 		})
 	}
 }
 
-func TestStateDB_RevertToSnapshot_RestoresFrozenMovedAndState(t *testing.T) {
+func TestStateDB_RevertToSnapshot_RestoresFrozenMoveAndState(t *testing.T) {
 	tests := map[string]struct {
-		recorded bool
+		recorded string
 	}{
-		"not moved": {false},
-		"moved":     {true},
+		"not moved": {""},
+		"moved":     {moveS},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, inner := newState(t)
 			id := db.Snapshot()
-			db.frozenMovedAt[id] = test.recorded
-			db.frozenMoved = !test.recorded
+			db.frozenMoveAt[id] = test.recorded
+			db.frozenMove = "later move"
 			inner.AddBalance(frozenAccount, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
 
 			db.RevertToSnapshot(id)
-			require.Equal(t, test.recorded, db.frozenMoved)
+			require.Equal(t, test.recorded, db.frozenMove)
 			require.Equal(t, uint256.NewInt(10), inner.GetBalance(frozenAccount))
 		})
 	}
@@ -98,19 +100,22 @@ func TestStateDB_RevertToSnapshot_RestoresFrozenMovedAndState(t *testing.T) {
 
 func TestStateDB_AddBalance_TracksFrozenMoves(t *testing.T) {
 	tests := map[string]struct {
-		account     common.Address
-		amount      uint64
-		expectMoved bool
+		account    common.Address
+		amount     uint64
+		earlier    string
+		expectMove string
 	}{
-		"frozen":      {frozenAccount, 1, true},
-		"zero amount": {frozenAccount, 0, false},
-		"unfrozen":    {unfrozenAccount, 1, false},
+		"frozen":            {frozenAccount, 1, "", moveS},
+		"frozen after move": {frozenAccount, 1, "earlier move", "earlier move"},
+		"zero amount":       {frozenAccount, 0, "", ""},
+		"unfrozen":          {unfrozenAccount, 1, "", ""},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, inner := newState(t)
+			db.frozenMove = test.earlier
 			db.AddBalance(test.account, uint256.NewInt(test.amount), tracing.BalanceIncreaseGasReturn)
-			require.Equal(t, test.expectMoved, db.frozenMoved)
+			require.Equal(t, test.expectMove, db.frozenMove)
 			require.Equal(t, uint256.NewInt(10+test.amount), inner.GetBalance(test.account))
 		})
 	}
@@ -118,19 +123,22 @@ func TestStateDB_AddBalance_TracksFrozenMoves(t *testing.T) {
 
 func TestStateDB_SubBalance_TracksFrozenMoves(t *testing.T) {
 	tests := map[string]struct {
-		account     common.Address
-		amount      uint64
-		expectMoved bool
+		account    common.Address
+		amount     uint64
+		earlier    string
+		expectMove string
 	}{
-		"frozen":      {frozenAccount, 1, true},
-		"zero amount": {frozenAccount, 0, false},
-		"unfrozen":    {unfrozenAccount, 1, false},
+		"frozen":            {frozenAccount, 1, "", moveS},
+		"frozen after move": {frozenAccount, 1, "earlier move", "earlier move"},
+		"zero amount":       {frozenAccount, 0, "", ""},
+		"unfrozen":          {unfrozenAccount, 1, "", ""},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, inner := newState(t)
+			db.frozenMove = test.earlier
 			db.SubBalance(test.account, uint256.NewInt(test.amount), tracing.BalanceDecreaseGasBuy)
-			require.Equal(t, test.expectMoved, db.frozenMoved)
+			require.Equal(t, test.expectMove, db.frozenMove)
 			require.Equal(t, uint256.NewInt(10-test.amount), inner.GetBalance(test.account))
 		})
 	}
@@ -155,24 +163,24 @@ func TestStateDB_EVM_TracksFrozenMoves(t *testing.T) {
 		value                    uint64
 		frozenCode, unfrozenCode []byte
 		err                      error
-		expectMoved              bool
+		expectMove               string
 	}{
-		"value call to frozen":                 {frozenAccount, 1, nil, nil, nil, true},
-		"zero-value call to frozen":            {frozenAccount, 0, nil, nil, nil, false},
-		"value call to unfrozen":               {unfrozenAccount, 1, nil, nil, nil, false},
-		"value call to reverting frozen":       {frozenAccount, 1, revert, nil, vm.ErrExecutionReverted, false},
-		"inner value call to frozen":           {unfrozenAccount, 0, nil, callFrozen, nil, true},
-		"inner value call to reverting frozen": {unfrozenAccount, 0, revert, callFrozen, nil, false},
-		"frozen calls with value":              {frozenAccount, 0, callUnfrozen, nil, nil, true},
-		"frozen calls itself with value":       {frozenAccount, 0, callFrozen, nil, nil, true},
-		"frozen creates with value":            {frozenAccount, 0, create, nil, nil, true},
-		"frozen creates2 with value":           {frozenAccount, 0, create2, nil, nil, true},
-		"frozen selfdestructs":                 {frozenAccount, 0, payUnfrozen, nil, nil, true},
-		"frozen selfdestructs to itself":       {frozenAccount, 0, payFrozen, nil, nil, false},
-		"new frozen contract burns balance":    {unfrozenAccount, 0, nil, createBurner, nil, true},
-		"selfdestruct pays frozen":             {unfrozenAccount, 0, nil, payFrozen, nil, true},
-		"token log names frozen":               {unfrozenAccount, 0, nil, logFrozen, nil, true},
-		"reverted token log names frozen":      {unfrozenAccount, 0, nil, slices.Concat(logFrozen, revert), vm.ErrExecutionReverted, false},
+		"value call to frozen":                 {frozenAccount, 1, nil, nil, nil, moveS},
+		"zero-value call to frozen":            {frozenAccount, 0, nil, nil, nil, ""},
+		"value call to unfrozen":               {unfrozenAccount, 1, nil, nil, nil, ""},
+		"value call to reverting frozen":       {frozenAccount, 1, revert, nil, vm.ErrExecutionReverted, ""},
+		"inner value call to frozen":           {unfrozenAccount, 0, nil, callFrozen, nil, moveS},
+		"inner value call to reverting frozen": {unfrozenAccount, 0, revert, callFrozen, nil, ""},
+		"frozen calls with value":              {frozenAccount, 0, callUnfrozen, nil, nil, moveS},
+		"frozen calls itself with value":       {frozenAccount, 0, callFrozen, nil, nil, moveS},
+		"frozen creates with value":            {frozenAccount, 0, create, nil, nil, moveS},
+		"frozen creates2 with value":           {frozenAccount, 0, create2, nil, nil, moveS},
+		"frozen selfdestructs":                 {frozenAccount, 0, payUnfrozen, nil, nil, moveS},
+		"frozen selfdestructs to itself":       {frozenAccount, 0, payFrozen, nil, nil, ""},
+		"new frozen contract burns balance":    {unfrozenAccount, 0, nil, createBurner, nil, newFrozen.Hex() + " cannot move S"},
+		"selfdestruct pays frozen":             {unfrozenAccount, 0, nil, payFrozen, nil, moveS},
+		"token log names frozen":               {unfrozenAccount, 0, nil, logFrozen, nil, frozenAccount.Hex() + " cannot move token " + unfrozenAccount.Hex()},
+		"reverted token log names frozen":      {unfrozenAccount, 0, nil, slices.Concat(logFrozen, revert), vm.ErrExecutionReverted, ""},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -191,7 +199,7 @@ func TestStateDB_EVM_TracksFrozenMoves(t *testing.T) {
 
 			_, _, err := evm.Call(caller, test.to, nil, vm.NewGasBudget(100_000, 0), uint256.NewInt(test.value))
 			require.ErrorIs(t, err, test.err)
-			require.Equal(t, test.expectMoved, db.frozenMoved)
+			require.Equal(t, test.expectMove, db.frozenMove)
 		})
 	}
 }
@@ -202,13 +210,15 @@ func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T)
 		proxyAccount   = common.Address{0x4}
 		implementation = common.Address{0x5}
 	)
+	moveProxy := proxyAccount.Hex() + " cannot move S"
 	freezes := map[string]struct {
-		proxyFrozen, implementationFrozen, expectFrozen bool
+		proxyFrozen, implementationFrozen bool
+		expectMove                        string
 	}{
-		"neither frozen":        {false, false, false},
-		"proxy frozen":          {true, false, true},
-		"implementation frozen": {false, true, false},
-		"both frozen":           {true, true, true},
+		"neither frozen":        {false, false, ""},
+		"proxy frozen":          {true, false, moveProxy},
+		"implementation frozen": {false, true, ""},
+		"both frozen":           {true, true, moveProxy},
 	}
 	calls := map[string]struct {
 		value uint64
@@ -242,7 +252,7 @@ func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T)
 
 					_, _, err := evm.Call(caller, proxyAccount, nil, vm.NewGasBudget(100_000, 0), uint256.NewInt(call.value))
 					require.NoError(t, err)
-					require.Equal(t, freeze.expectFrozen, db.frozenMoved)
+					require.Equal(t, freeze.expectMove, db.frozenMove)
 				})
 			}
 		})
@@ -252,106 +262,116 @@ func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T)
 func TestStateDB_AddLog_TracksFrozenTokenMoves(t *testing.T) {
 	topic := func(a common.Address) common.Hash { return common.BytesToHash(a.Bytes()) }
 	tests := map[string]struct {
-		from        common.Address
-		expectMoved bool
+		from       common.Address
+		earlier    string
+		expectMove string
 	}{
-		"transfer from frozen":   {frozenAccount, true},
-		"transfer from unfrozen": {unfrozenAccount, false},
+		"transfer from frozen":            {frozenAccount, "", frozenAccount.Hex() + " cannot move token " + token.Hex()},
+		"transfer from frozen after move": {frozenAccount, "earlier move", "earlier move"},
+		"transfer from unfrozen":          {unfrozenAccount, "", ""},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, inner := newState(t)
+			db.frozenMove = test.earlier
 			log := &types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(test.from), topic(unfrozenAccount)}}
 
 			db.AddLog(log)
-			require.Equal(t, test.expectMoved, db.frozenMoved)
+			require.Equal(t, test.expectMove, db.frozenMove)
 			require.Equal(t, []*types.Log{log}, inner.Logs())
 		})
 	}
 }
 
-func TestIsFrozenTokenLog_DetectsTokenEventsNamingFrozenAccounts(t *testing.T) {
+func TestFrozenTokenMove_DescribesTokenEventsNamingFrozenAccounts(t *testing.T) {
 	db, inner := newState(t)
+	otherFrozen := common.Address{0x3}
 	inner.SetState(registry.GetAddress(), registry.GetOptedOutSlot(optedOutToken), common.Hash{31: 1})
+	inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(otherFrozen), common.Hash{31: 1})
 	inner.Finalise(params.Rules{})
 	topic := func(a common.Address) common.Hash { return common.BytesToHash(a.Bytes()) }
+	moveToken := frozenAccount.Hex() + " cannot move token " + token.Hex()
 
 	tests := map[string]struct {
-		log         types.Log
-		expectMoved bool
+		log        types.Log
+		expectMove string
 	}{
 		"transfer from frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(frozenAccount), topic(unfrozenAccount)}},
-			true,
+			moveToken,
 		},
 		"transfer to frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(unfrozenAccount), topic(frozenAccount)}},
-			true,
+			moveToken,
+		},
+		"transfer from frozen to frozen": {
+			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(frozenAccount), topic(otherFrozen)}},
+			moveToken,
 		},
 		"transfer between others": {
 			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(unfrozenAccount), topic(unfrozenAccount)}},
-			false,
+			"",
 		},
 		"erc-721 transfer from frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(frozenAccount), topic(unfrozenAccount), {}}},
-			true,
+			moveToken,
 		},
 		"erc-721 transfer to frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(unfrozenAccount), topic(frozenAccount), {}}},
-			true,
+			moveToken,
 		},
 		"erc-721 token id is no address": {
 			types.Log{Address: token, Topics: []common.Hash{transferTopic, topic(unfrozenAccount), topic(unfrozenAccount), topic(frozenAccount)}},
-			false,
+			"",
 		},
 		"erc-1155 transfer by frozen operator": {
 			types.Log{Address: token, Topics: []common.Hash{transferSingleTopic, topic(frozenAccount), topic(unfrozenAccount), topic(unfrozenAccount)}},
-			false,
+			"",
 		},
 		"erc-1155 transfer from frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferSingleTopic, topic(unfrozenAccount), topic(frozenAccount), topic(unfrozenAccount)}},
-			true,
+			moveToken,
 		},
 		"erc-1155 batch transfer to frozen": {
 			types.Log{Address: token, Topics: []common.Hash{transferBatchTopic, topic(unfrozenAccount), topic(unfrozenAccount), topic(frozenAccount)}},
-			true,
+			moveToken,
 		},
 		"erc-1155 transfer between others": {
 			types.Log{Address: token, Topics: []common.Hash{transferSingleTopic, topic(unfrozenAccount), topic(unfrozenAccount), topic(unfrozenAccount)}},
-			false,
+			"",
 		},
 		"erc-6909 transfer from frozen": {
 			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(frozenAccount), topic(unfrozenAccount), {}}},
-			true,
+			moveToken,
 		},
 		"erc-6909 transfer to frozen": {
 			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(unfrozenAccount), topic(frozenAccount), {}}},
-			true,
+			moveToken,
 		},
 		"erc-6909 token id is no address": {
 			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(unfrozenAccount), topic(unfrozenAccount), topic(frozenAccount)}},
-			false,
+			"",
 		},
 		"erc-6909 transfer without token id": {
 			types.Log{Address: token, Topics: []common.Hash{erc6909TransferTopic, topic(frozenAccount), topic(unfrozenAccount)}},
-			false,
+			"",
 		},
 		"opted-out token": {
 			types.Log{Address: optedOutToken, Topics: []common.Hash{transferTopic, topic(frozenAccount), topic(unfrozenAccount)}},
-			false,
+			"",
 		},
 		"other event": {
 			types.Log{Address: token, Topics: []common.Hash{{0x1}, topic(frozenAccount), topic(unfrozenAccount)}},
-			false,
+			"",
 		},
 		"no topics": {
 			types.Log{Address: token},
-			false,
+			"",
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, test.expectMoved, isFrozenTokenLog(db.checker, &test.log))
+			require.Equal(t, test.expectMove, frozenTokenMove(db.checker, &test.log))
 		})
 	}
 }
