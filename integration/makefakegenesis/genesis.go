@@ -29,7 +29,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
@@ -47,6 +46,7 @@ import (
 	"github.com/0xsoniclabs/sonic/opera/contracts/netinit"
 	netinitcall "github.com/0xsoniclabs/sonic/opera/contracts/netinit/netinitcalls"
 	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
+	"github.com/0xsoniclabs/sonic/opera/contracts/systemcontracts"
 	"github.com/0xsoniclabs/sonic/opera/genesis"
 	"github.com/0xsoniclabs/sonic/opera/genesis/gpos"
 	"github.com/0xsoniclabs/sonic/opera/genesisstore"
@@ -107,28 +107,12 @@ func FakeGenesisStoreWithRulesAndStart(
 	}
 
 	// deploy essential contracts
-	// pre deploy NetworkInitializer
-	builder.SetCode(netinit.ContractAddress, netinit.GetContractBin())
-	builder.SetNonce(netinit.ContractAddress, 1)
-	// pre deploy NodeDriver
-	builder.SetCode(driver.ContractAddress, driver.GetContractBin())
-	builder.SetNonce(driver.ContractAddress, 1)
-	// pre deploy NodeDriverAuth
-	builder.SetCode(driverauth.ContractAddress, driverauth.GetContractBin())
-	builder.SetNonce(driverauth.ContractAddress, 1)
-	// pre deploy SFC
-	builder.SetCode(sfc.ContractAddress, sfc.GetContractBin())
-	builder.SetNonce(sfc.ContractAddress, 1)
-	// set non-zero code for pre-compiled contracts
-	builder.SetCode(evmwriter.ContractAddress, []byte{0})
-	builder.SetNonce(evmwriter.ContractAddress, 1)
-
-	// Configure pre-deployed contracts, according to the hardfork of the fake-net
-	if rules.Upgrades.Allegro {
-		// Deploy the history storage contract
-		// see: https://eips.ethereum.org/EIPS/eip-2935
-		builder.SetCode(params.HistoryStorageAddress, params.HistoryStorageCode)
-		builder.SetNonce(params.HistoryStorageAddress, 1)
+	for _, c := range systemcontracts.Active(rules.Upgrades) {
+		builder.SetCode(c.Address, c.Code)
+		builder.SetNonce(c.Address, 1)
+		for key, val := range c.Storage {
+			builder.SetStorage(c.Address, key, val)
+		}
 	}
 
 	blockHash, genesisStateRoot, err := builder.FinalizeBlockZero(rules, FakeGenesisTime)

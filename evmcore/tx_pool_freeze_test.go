@@ -162,6 +162,15 @@ func TestTxPool_AccountFreeze_AppliesRegistryOnlyWhileEnabled(t *testing.T) {
 	require.Zero(t, pending)
 }
 
+func TestTxPool_AccountFreeze_ChecksWithTheCurrentUpgrades(t *testing.T) {
+	db := newTestTxPoolStateDb()
+	chain := accountFreezeTestBlockChain{NewTestBlockChain(db), new(atomic.Bool)}
+	chain.accountFreeze.Store(true)
+	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
+	defer pool.Stop()
+	require.Equal(t, freeze.NewRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), pool.freezeCheckerFactory(db))
+}
+
 // setupAccountFreezeTxPool is setupTxPool with freeze status reported by checker.
 func setupAccountFreezeTxPool(checker freeze.Checker) (*TxPool, *ecdsa.PrivateKey) {
 	pool, key := setupTxPool()
@@ -181,7 +190,7 @@ type accountFreezeTestBlockChain struct {
 }
 
 func (c accountFreezeTestBlockChain) CurrentRules() opera.Rules {
-	return opera.Rules{Upgrades: opera.Upgrades{AccountFreeze: c.accountFreeze.Load()}}
+	return opera.Rules{Upgrades: opera.Upgrades{GasSubsidies: true, AccountFreeze: c.accountFreeze.Load()}}
 }
 
 // BenchmarkTxPool_DropFrozenSenders measures evicting 100 frozen senders, each

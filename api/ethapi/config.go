@@ -23,14 +23,11 @@ import (
 	"hash/crc32"
 	"math"
 
-	freezeRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
-	priorityRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
-	subsidiesRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/systemcontracts"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 )
@@ -95,17 +92,10 @@ func makeConfigFromUpgrade(
 // based on the active upgrade.
 func activeSystemContracts(upgrade opera.Upgrades) contractRegistry {
 	sysContracts := make(contractRegistry)
-	if upgrade.Allegro {
-		sysContracts["HISTORY_STORAGE_ADDRESS"] = params.HistoryStorageAddress
-	}
-	if upgrade.GasSubsidies {
-		sysContracts["GAS_SUBSIDY_REGISTRY_ADDRESS"] = subsidiesRegistry.GetAddress()
-	}
-	if upgrade.TransactionPriorities {
-		sysContracts["TRANSACTION_PRIORITY_REGISTRY_ADDRESS"] = priorityRegistry.GetAddress()
-	}
-	if upgrade.AccountFreeze {
-		sysContracts["ACCOUNT_FREEZE_REGISTRY_ADDRESS"] = freezeRegistry.GetAddress()
+	for _, c := range systemcontracts.Active(upgrade) {
+		if c.ConfigKey != "" {
+			sysContracts[c.ConfigKey] = c.Address
+		}
 	}
 	return sysContracts
 }

@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -79,7 +80,7 @@ func apply(t *testing.T, evm *vm.EVM, from common.Address, to *common.Address, v
 		GasTipCap: uint256.NewInt(gasPrice),
 	}
 	evm.SetTxContext(vm.TxContext{Origin: from, GasPrice: uint256.NewInt(gasPrice)})
-	result, err := ApplyMessage(evm, msg, core.NewGasPool(gasLimit), NewRegistryChecker(accountFreeze, evm.StateDB))
+	result, err := ApplyMessage(evm, msg, core.NewGasPool(gasLimit), NewRegistryChecker(opera.Upgrades{AccountFreeze: accountFreeze}, evm.StateDB))
 	require.NoError(t, err)
 	return result
 }
@@ -136,7 +137,7 @@ func TestApplyMessage_RejectsFrozenSenders(t *testing.T) {
 			_, err := ApplyMessage(evm, &core.Message{
 				From: test.from, To: &common.Address{0x3}, Value: zero, GasLimit: 21_000,
 				GasPrice: zero, GasFeeCap: zero, GasTipCap: zero,
-			}, core.NewGasPool(21_000), NewRegistryChecker(test.enabled, statedb))
+			}, core.NewGasPool(21_000), NewRegistryChecker(opera.Upgrades{AccountFreeze: test.enabled}, statedb))
 			require.ErrorIs(t, err, test.expectErr)
 			nonce := uint64(0)
 			if test.expectErr == nil {
@@ -177,7 +178,7 @@ func TestApplyMessage_RestoresTheStateDBAndTracerOfTheEVM(t *testing.T) {
 			result, err := ApplyMessage(evm, &core.Message{
 				From: sender, To: &test.to, Nonce: test.nonce, Value: zero, GasLimit: gasLimit,
 				GasPrice: zero, GasFeeCap: zero, GasTipCap: zero,
-			}, core.NewGasPool(gasLimit), NewRegistryChecker(test.accountFreeze, statedb))
+			}, core.NewGasPool(gasLimit), NewRegistryChecker(opera.Upgrades{AccountFreeze: test.accountFreeze}, statedb))
 			require.ErrorIs(t, err, test.expectErr)
 			if err == nil {
 				require.ErrorIs(t, result.Err, test.expectVMErr)
@@ -422,7 +423,7 @@ func TestApplyMessage_FrozenMoveUndoesItsAuthorizations(t *testing.T) {
 				From: sender, To: &payer, Value: zero, GasLimit: 1_000_000,
 				GasPrice: zero, GasFeeCap: zero, GasTipCap: zero,
 				SetCodeAuthorizations: []types.SetCodeAuthorization{auth},
-			}, core.NewGasPool(1_000_000), NewRegistryChecker(test.accountFreeze, statedb))
+			}, core.NewGasPool(1_000_000), NewRegistryChecker(opera.Upgrades{AccountFreeze: test.accountFreeze}, statedb))
 			require.NoError(t, err)
 			require.ErrorIs(t, result.Err, test.expectVMErr)
 

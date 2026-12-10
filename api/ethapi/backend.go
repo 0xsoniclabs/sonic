@@ -159,7 +159,7 @@ func getExecutionRules(
 // on state. It reads the freeze registry from state, so a state override of
 // the registry changes the freeze status in a call.
 func (r executionRules) freezeChecker(state freeze.StateReader) freeze.Checker {
-	return freeze.NewRegistryChecker(r.upgrades.AccountFreeze, state)
+	return freeze.NewRegistryChecker(r.upgrades, state)
 }
 
 // getNetworkRules resolves the network rules for a block height, failing if the

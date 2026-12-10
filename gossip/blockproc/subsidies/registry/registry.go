@@ -39,6 +39,12 @@ func GetCode() []byte {
 	return bytes.Clone(registryCode)
 }
 
+// GetImplementationAddress returns the address of the SubsidiesRegistry
+// implementation the proxy delegates to in fake genesis.
+func GetImplementationAddress() common.Address {
+	return common.Address{1, 2, 3, 4, 5, 6, 7}
+}
+
 // GetGasConfigFunctionSelector is the function selector of the `getGasConfig`
 // function in the SubsidiesRegistry contract.
 const GetGasConfigFunctionSelector = 0x4b5c54c0

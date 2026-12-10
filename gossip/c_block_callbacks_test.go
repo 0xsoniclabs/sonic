@@ -820,8 +820,8 @@ func testConsensusCallback_AppliesTransactionPriorities(t *testing.T, upgrades o
 	prioritizedSender, err := types.Sender(signer, prioritizedTx)
 	require.NoError(err)
 
-	// Unlike the genesis of newInMemoryStoreWithGenesisData, the JSON genesis of
-	// fake networks deploys the priority registry.
+	// Unlike the genesis of newInMemoryStoreWithGenesisData, the JSON genesis
+	// lets the test add the sender's priority to the registry.
 	jsonGenesis := makefakegenesis.GenerateFakeJsonGenesis(upgrades, []uint64{genesisStake})
 	jsonGenesis.Accounts = append(jsonGenesis.Accounts, makefakegenesis.Account{
 		Name:    "PriorityRegistryConfiguration",

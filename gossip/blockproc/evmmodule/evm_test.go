@@ -159,9 +159,9 @@ func TestEVMModule_Start_GatesFreezeCheckerOnAccountFreeze(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stateDb := state.NewMockStateDB(gomock.NewController(t))
 			stateDb.EXPECT().BeginBlock(gomock.Any())
-			rules := opera.Rules{Upgrades: opera.Upgrades{AccountFreeze: test.accountFreeze}}
+			rules := opera.Rules{Upgrades: opera.Upgrades{GasSubsidies: true, AccountFreeze: test.accountFreeze}}
 			processor := New().Start(0, 0, 0, stateDb, nil, nil, rules, &params.ChainConfig{}, common.Hash{}, nil).(*OperaEVMProcessor)
-			require.Equal(t, freeze.NewRegistryChecker(test.accountFreeze, stateDb), processor.freezeChecker)
+			require.Equal(t, freeze.NewRegistryChecker(rules.Upgrades, stateDb), processor.freezeChecker)
 		})
 	}
 }
