@@ -54,6 +54,21 @@ func Test_Recognizes_GethLicense(t *testing.T) {
 	require.Equal(t, originalContent, contentAfter)
 }
 
+func Test_Recognizes_GoLicense(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "test_go_license.go")
+	content := []byte("Copyright 2025 The Go Authors. All rights reserved.\n" +
+		"Use of this source code is governed by a BSD-style\n" +
+		"license that can be found in the LICENSE file.\n\npackage test\n")
+	require.NoError(t, os.WriteFile(fileName, content, 0644))
+
+	require.NoError(t, processFiles(fileName, ".go", "//", "Copyright 2026 Sonic Operations Ltd", true))
+	require.NoError(t, processFiles(fileName, ".go", "//", "Copyright 2026 Sonic Operations Ltd", false))
+
+	contentAfter, err := os.ReadFile(fileName)
+	require.NoError(t, err)
+	require.Equal(t, content, contentAfter)
+}
+
 func Test_Recognizes_CurrentSonicLicense(t *testing.T) {
 	// make a file in a temp folder
 	tmpFileName := filepath.Join(t.TempDir(), "test_license")

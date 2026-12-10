@@ -150,6 +150,10 @@ func processFile(file, licenseHeader string, checkOnly bool) error {
 	if strings.Contains(lines[0], "The go-ethereum Authors") {
 		return nil
 	}
+	// files copied from the Go standard library keep its license header
+	if strings.Contains(lines[0], "The Go Authors") {
+		return nil
+	}
 
 	for i, l := range licenseLines {
 		if i >= len(lines) || strings.TrimSpace(lines[i]) != strings.TrimSpace(l) {
