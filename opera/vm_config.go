@@ -96,5 +96,13 @@ func GetVmConfig(rules Rules) vm.Config {
 		res.InsufficientBalanceIsNotAnError = false
 	}
 
+	res.Precompiles = GetPrecompiles(rules.Upgrades)
 	return res
+}
+
+// GetPrecompiles returns the precompiled contracts Sonic adds to those of the
+// Ethereum revision active under the given upgrades. The result must not be
+// modified.
+func GetPrecompiles(Upgrades) vm.PrecompiledContracts {
+	return nil
 }

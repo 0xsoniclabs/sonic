@@ -30,6 +30,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/core/vm/program"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
@@ -62,6 +64,113 @@ func TestGetVmConfig_InsufficientBalanceIsAnErrorStartingWithCanto(t *testing.T)
 			require.Equal(t, !upgrades.Canto, vmConfig.InsufficientBalanceIsNotAnError)
 		})
 	}
+}
+
+func TestGetVmConfig_RegistersTheSonicPrecompiles(t *testing.T) {
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		t.Run(name, func(t *testing.T) {
+			vmConfig := opera.GetVmConfig(opera.Rules{Upgrades: upgrades})
+
+			require.Equal(t, opera.GetPrecompiles(upgrades), vmConfig.Precompiles)
+		})
+	}
+}
+
+func TestPrecompiles_AddedPrecompileIsChargedTheSameInAllInterpreters(t *testing.T) {
+	address := common.HexToAddress("0x5c00")
+	input := []byte("input")
+	gasNeeded := testPrecompile{}.RequiredGas(input)
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		for _, readOnly := range []bool{false, true} {
+			for _, gas := range []uint64{gasNeeded + 1000, gasNeeded, gasNeeded - 1} {
+				t.Run(fmt.Sprintf("%s/readOnly=%t/gas=%d", name, readOnly, gas), func(t *testing.T) {
+					vmConfig := opera.GetVmConfig(opera.Rules{Upgrades: upgrades})
+					vmConfig.Precompiles = vm.PrecompiledContracts{address: testPrecompile{}}
+					interpreters := map[string]vm.InterpreterFactory{
+						"processing": vmConfig.Interpreter,
+						"tracing":    vmConfig.InterpreterForTracing,
+					}
+					results := map[string][]byte{}
+					gasLeft := map[string]uint64{}
+					for interpreterName, interpreter := range interpreters {
+						vmConfig.Interpreter = interpreter
+						ret, left, err := callPrecompile(t, upgrades, vmConfig, readOnly, gas, address, input)
+						require.NoError(t, err, interpreterName)
+						results[interpreterName], gasLeft[interpreterName] = ret, left
+					}
+					require.Equal(t, results["tracing"], results["processing"])
+					require.Equal(t, gasLeft["tracing"], gasLeft["processing"])
+
+					output, success := results["processing"][:32], results["processing"][63] == 1
+					require.Equal(t, gas >= gasNeeded, success)
+					if success {
+						require.Equal(t, crypto.Keccak256(input), output)
+					}
+				})
+			}
+		}
+	}
+}
+
+// testPrecompile returns the Keccak-256 hash of its input.
+type testPrecompile struct{}
+
+func (testPrecompile) RequiredGas(input []byte) uint64 {
+	return 3000 + 10*uint64(len(input))
+}
+
+func (testPrecompile) Run(input []byte) ([]byte, error) {
+	return crypto.Keccak256(input), nil
+}
+
+func (testPrecompile) Name() string {
+	return "TEST"
+}
+
+// callPrecompile runs a contract that calls the precompile at address with
+// the given input and gas, and returns the precompile's 32-byte result
+// followed by the success flag of the call.
+func callPrecompile(
+	t *testing.T,
+	upgrades opera.Upgrades,
+	vmConfig vm.Config,
+	readOnly bool,
+	gas uint64,
+	address common.Address,
+	input []byte,
+) ([]byte, uint64, error) {
+	t.Helper()
+	stateDB, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	require.NoError(t, err)
+
+	code := program.New().
+		Mstore(input, 64).
+		StaticCall(uint256.NewInt(gas), address, 64, len(input), 0, 32).
+		Push(32).Op(vm.MSTORE).
+		Return(0, 64).
+		Bytes()
+	caller := common.Address{1}
+	stateDB.SetCode(caller, code, tracing.CodeChangeUnspecified)
+
+	chainConfig := opera.CreateTransientEvmChainConfig(
+		opera.FakeNetworkID,
+		[]opera.UpgradeHeight{opera.MakeUpgradeHeight(upgrades, 0)},
+		0,
+	)
+	blockContext := vm.BlockContext{
+		CanTransfer: core.CanTransfer,
+		Transfer:    core.Transfer,
+		BlockNumber: big.NewInt(0),
+		Random:      &common.Hash{},
+	}
+	evm := vm.NewEVM(blockContext, stateDB, chainConfig, vmConfig)
+	budget := vm.NewGasBudget(1_000_000, 0)
+	if readOnly {
+		ret, left, err := evm.StaticCall(common.Address{2}, caller, nil, budget)
+		return ret, left.ExecutionGas, err
+	}
+	ret, left, err := evm.Call(common.Address{2}, caller, nil, budget, uint256.NewInt(0))
+	return ret, left.ExecutionGas, err
 }
 
 func TestGetVmConfig_NonBrioUpgrade_DoesNotSetMaxTxGas(t *testing.T) {

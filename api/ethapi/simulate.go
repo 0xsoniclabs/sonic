@@ -686,7 +686,9 @@ func (sim *simulator) setCallPriceDefaults(call *TransactionArgs, baseFee *big.I
 // activePrecompiles returns the precompiled contracts active at the base block.
 func (sim *simulator) activePrecompiles(base *evmcore.EvmHeader) vm.PrecompiledContracts {
 	rules := sim.chainConfig.Rules(base.Number, base.PrevRandao != (common.Hash{}), uint64(base.Time.Unix()))
-	return vm.ActivePrecompiledContracts(rules)
+	precompiles := vm.ActivePrecompiledContracts(rules)
+	maps.Copy(precompiles, sim.rules.vmConfig.Precompiles)
+	return precompiles
 }
 
 // sanitizeChain validates and fills gaps in the sequence of simulated blocks.
