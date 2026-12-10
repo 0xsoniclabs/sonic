@@ -18,6 +18,7 @@ package opera
 
 import (
 	"github.com/0xsoniclabs/sonic/opera/contracts/evmwriter"
+	"github.com/0xsoniclabs/sonic/opera/contracts/mldsa44"
 	"github.com/0xsoniclabs/tosca/go/geth_adapter"
 	"github.com/0xsoniclabs/tosca/go/interpreter/sfvm"
 	"github.com/ethereum/go-ethereum/common"
@@ -100,9 +101,16 @@ func GetVmConfig(rules Rules) vm.Config {
 	return res
 }
 
+var cantoPrecompiles = vm.PrecompiledContracts{
+	mldsa44.ContractAddress: mldsa44.PreCompiledContract{},
+}
+
 // GetPrecompiles returns the precompiled contracts Sonic adds to those of the
 // Ethereum revision active under the given upgrades. The result must not be
 // modified.
-func GetPrecompiles(Upgrades) vm.PrecompiledContracts {
+func GetPrecompiles(upgrades Upgrades) vm.PrecompiledContracts {
+	if upgrades.Canto {
+		return cantoPrecompiles
+	}
 	return nil
 }

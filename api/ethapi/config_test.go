@@ -33,6 +33,7 @@ import (
 	subsidiesRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/mldsa44"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -658,4 +659,38 @@ func TestEIP7910_Config_ReportsAZeroBlobScheduleAndTheActivatingBlockHeight(t *t
 		"max":                   float64(0),
 		"baseFeeUpdateFraction": float64(0),
 	}, decoded["current"]["blobSchedule"])
+}
+
+func TestEIP7910_Config_ListsTheMldsa44PrecompileStartingWithCanto(t *testing.T) {
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		t.Run(name, func(t *testing.T) {
+			chainId := big.NewInt(250)
+			upgradeHeights := []opera.UpgradeHeight{{Upgrades: upgrades, Height: idx.Block(5)}}
+
+			ctrl := gomock.NewController(t)
+			backend := NewMockBackend(ctrl)
+			backend.EXPECT().ChainID().Return(chainId)
+			backend.EXPECT().GetGenesisID().Return(common.Hash{0x42})
+			backend.EXPECT().CurrentBlock().Return(&evmcore.EvmBlock{
+				EvmHeader: evmcore.EvmHeader{Number: big.NewInt(5)},
+			})
+			backend.EXPECT().GetUpgradeHeights().Return(upgradeHeights)
+			backend.EXPECT().ChainConfig(gomock.Any()).Return(opera.CreateTransientEvmChainConfig(
+				chainId.Uint64(), upgradeHeights, idx.Block(5),
+			))
+			backend.EXPECT().BlockByNumber(gomock.Any(), gomock.Any()).Return(&evmcore.EvmBlock{
+				EvmHeader: evmcore.EvmHeader{Number: big.NewInt(5)},
+			}, nil)
+
+			gotConfig, err := NewPublicBlockChainAPI(backend).Config(context.Background())
+			require.NoError(t, err)
+
+			address, listed := gotConfig.Current.Precompiles["VERIFY_MLDSA44"]
+			require.Equal(t, upgrades.Canto, listed)
+			if listed {
+				require.Equal(t, mldsa44.ContractAddress, address)
+			}
+			require.Contains(t, gotConfig.Current.Precompiles, "ECREC")
+		})
+	}
 }

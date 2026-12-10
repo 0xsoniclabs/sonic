@@ -245,6 +245,13 @@ func TestTxTraceCalls_IgnoreBlockOverridesAndUseBlockBaseFee(t *testing.T) {
 // the defaults added here.
 func newCallTestBackend(t *testing.T, stateDb *state.MockStateDB, baseFee *big.Int, contract common.Address, code []byte) *MockBackend {
 	t.Helper()
+	upgrades := opera.GetSonicUpgrades()
+	upgrades.AccountFreeze = true
+	return newCallTestBackendWithUpgrades(t, stateDb, baseFee, contract, code, upgrades)
+}
+
+func newCallTestBackendWithUpgrades(t *testing.T, stateDb *state.MockStateDB, baseFee *big.Int, contract common.Address, code []byte, upgrades opera.Upgrades) *MockBackend {
+	t.Helper()
 	backend := NewMockBackend(gomock.NewController(t))
 
 	header := &evmcore.EvmHeader{
@@ -253,8 +260,6 @@ func newCallTestBackend(t *testing.T, stateDb *state.MockStateDB, baseFee *big.I
 		PrevRandao: common.Hash{0x1},
 	}
 	block := &evmcore.EvmBlock{EvmHeader: *header}
-	upgrades := opera.GetSonicUpgrades()
-	upgrades.AccountFreeze = true
 	chainConfig := makeChainConfig(upgrades)
 
 	any := gomock.Any()
