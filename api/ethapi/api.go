@@ -1826,6 +1826,10 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	} else {
 		to = crypto.CreateAddress(args.from(), uint64(*args.Nonce))
 	}
+	rules, err := getExecutionRules(ctx, b, idx.Block(block.Number.Uint64()))
+	if err != nil {
+		return nil, 0, nil, err
+	}
 	// Retrieve the precompiles since they don't need to be added to the access list
 	chainConfig := b.ChainConfig(idx.Block(block.Number.Uint64()))
 	precompiles := vm.ActivePrecompiles(chainConfig.Rules(block.Number, false, uint64(block.Time.Unix())))
@@ -1835,15 +1839,14 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	for _, addr := range precompiles {
 		addressesToExclude[addr] = struct{}{}
 	}
+	for addr := range rules.vmConfig.Precompiles {
+		addressesToExclude[addr] = struct{}{}
+	}
 
 	// Create an initial tracer
 	prevTracer := logger.NewAccessListTracer(nil, addressesToExclude)
 	if args.AccessList != nil {
 		prevTracer = logger.NewAccessListTracer(*args.AccessList, addressesToExclude)
-	}
-	rules, err := getExecutionRules(ctx, b, idx.Block(block.Number.Uint64()))
-	if err != nil {
-		return nil, 0, nil, err
 	}
 	vmConfig := rules.vmConfig
 	vmConfig.NoBaseFee = true

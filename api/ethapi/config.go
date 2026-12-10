@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"math"
 
 	freezeRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
@@ -77,7 +78,9 @@ func makeConfigFromUpgrade(
 	// The chain config resolves the upgrades active at a block from its height and its timestamp
 	precompiled := make(contractRegistry)
 	chainCfgRules := chainCfg.Rules(block.Number, true, activationTime)
-	for addr, c := range vm.ActivePrecompiledContracts(chainCfgRules) {
+	precompiles := vm.ActivePrecompiledContracts(chainCfgRules)
+	maps.Copy(precompiles, opera.GetPrecompiles(upgradeHeight.Upgrades))
+	for addr, c := range precompiles {
 		precompiled[c.Name()] = addr
 	}
 
