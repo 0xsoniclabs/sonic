@@ -37,7 +37,9 @@ require (
 	github.com/mattn/go-isatty v0.0.22
 	github.com/moby/sys/reexec v0.1.0
 	github.com/naoina/toml v0.1.2-0.20170918210437-9fafd6967416
+	github.com/open-rpc/spec-types/generated/packages/go v0.1.1
 	github.com/prometheus/client_golang v1.23.2
+	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1
 	github.com/status-im/keycard-go v0.3.2
 	github.com/stretchr/testify v1.12.1
 	github.com/supranational/blst v0.3.16
