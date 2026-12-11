@@ -278,7 +278,7 @@ func FuzzValidateTransaction(f *testing.F) {
 		gp := core.NewGasPool(maxGas)
 		var usedGas uint64
 		_, _, processorError := applyTransaction(msg, gp, state, big.NewInt(blockNum),
-			signedTx, &usedGas, evm, opera.Upgrades{}, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+			signedTx, &usedGas, evm, opera.Upgrades{}, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 
 		// validateTx should not reject transactions that the processor would accept
 		if processorError != nil && validateErr == nil {

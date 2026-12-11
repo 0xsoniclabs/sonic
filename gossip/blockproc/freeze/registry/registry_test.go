@@ -40,8 +40,8 @@ func TestRegistry_SlotsMatchContractLayoutBehindProxy(t *testing.T) {
 		entrySlot    func(uint64) common.Hash
 		positionSlot func(common.Address) common.Hash
 	}{
-		"setFrozen":   {lengthSlot: GetFrozenListLengthSlot(), entrySlot: GetFrozenListEntrySlot, positionSlot: GetFrozenSlot},
-		"setOptedOut": {lengthSlot: GetOptedOutListLengthSlot(), entrySlot: GetOptedOutListEntrySlot, positionSlot: GetOptedOutSlot},
+		"setFrozen":   {lengthSlot: GetFrozenListLengthSlot(), entrySlot: GetFrozenListEntrySlot, positionSlot: GetFrozenPositionSlot},
+		"setOptedOut": {lengthSlot: GetOptedOutListLengthSlot(), entrySlot: GetOptedOutListEntrySlot, positionSlot: GetOptedOutPositionSlot},
 	}
 	for method, test := range tests {
 		t.Run(method, func(t *testing.T) {
@@ -73,8 +73,8 @@ func TestRegistry_ViewsAgreeWithSlotsReadByClient(t *testing.T) {
 
 	addr := common.Address{0: 0xa, 19: 0xb}
 	slots := map[string]common.Hash{
-		"isFrozen":   GetFrozenSlot(addr),
-		"isOptedOut": GetOptedOutSlot(addr),
+		"isFrozen":   GetFrozenPositionSlot(addr),
+		"isOptedOut": GetOptedOutPositionSlot(addr),
 	}
 	for set, slot := range slots {
 		r.db.SetState(GetAddress(), slot, common.Hash{31: 1})

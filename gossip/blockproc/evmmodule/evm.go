@@ -102,7 +102,7 @@ func (p *EVMModule) Start(
 		prevRandao:          prevrandao,
 		gasBaseFee:          baseFee,
 		processorFactory:    stateProcessorFactory{},
-		freezeChecker:       freeze.NewRegistryChecker(rules.Upgrades, statedb),
+		freezeChecker:       freeze.NewUncachedRegistryChecker(rules.Upgrades, statedb),
 		metrics:             metrics,
 		forReplay:           p.forReplay,
 		overrideInterpreter: p.overrideInterpreter,

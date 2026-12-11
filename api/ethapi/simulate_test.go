@@ -239,7 +239,7 @@ func TestSimulateV1_RejectsFrozenSendersAsInvalidParams(t *testing.T) {
 	setup.upgrades.AccountFreeze = true
 	f := newSimulateV1HelperWith(t, setup)
 	from := common.Address{1}
-	f.mockState.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenSlot(from)).Return(common.Hash{31: 1}, common.Hash{31: 1})
+	f.mockState.EXPECT().GetStateAndCommittedState(freeze_registry.GetAddress(), freeze_registry.GetFrozenPositionSlot(from)).Return(common.Hash{31: 1}, common.Hash{31: 1})
 	setExpectedStateCalls(f.mockState)
 	opts := simOpts{BlockStateCalls: []simBlock{{Calls: []TransactionArgs{{From: &from}}}}}
 
