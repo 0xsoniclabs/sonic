@@ -157,7 +157,7 @@ func TestRegistryChecker_ReadsSlotValuesLikeTheRegistryContract(t *testing.T) {
 	account := common.Address{0xa}
 	tests := map[string]common.Hash{
 		"empty":              {},
-		"true":               {31: 1},
+		"one":                {31: 1},
 		"other lowest byte":  {31: 2},
 		"second-lowest byte": {30: 1},
 		"highest byte":       {0: 1},

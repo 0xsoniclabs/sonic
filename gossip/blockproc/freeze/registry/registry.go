@@ -47,16 +47,46 @@ func GetImplementationAddress() common.Address {
 	return common.Address{1, 2, 3, 4, 5, 6, 9}
 }
 
-// GetFrozenSlot returns the proxy storage slot of the `frozen` entry of
-// account.
-func GetFrozenSlot(account common.Address) common.Hash {
-	return mappingSlot(account, frozenMapping)
+// GetFrozenListLengthSlot returns the proxy storage slot of the number of frozen
+// accounts.
+func GetFrozenListLengthSlot() common.Hash {
+	return frozenListLength
 }
 
-// GetOptedOutSlot returns the proxy storage slot of the `optedOut` entry of
-// token.
+// GetFrozenListEntrySlot returns the proxy storage slot of the i-th frozen
+// account.
+func GetFrozenListEntrySlot(i uint64) common.Hash {
+	return offset(frozenListStart, i)
+}
+
+// GetFrozenSlot returns the proxy storage slot of the position of account in
+// the frozen set, which is 0 unless account is frozen.
+func GetFrozenSlot(account common.Address) common.Hash {
+	return mappingSlot(account, frozenPositions)
+}
+
+// GetOptedOutListLengthSlot returns the proxy storage slot of the number of
+// opted-out tokens.
+func GetOptedOutListLengthSlot() common.Hash {
+	return optedOutListLength
+}
+
+// GetOptedOutListEntrySlot returns the proxy storage slot of the i-th
+// opted-out token.
+func GetOptedOutListEntrySlot(i uint64) common.Hash {
+	return offset(optedOutListStart, i)
+}
+
+// GetOptedOutSlot returns the proxy storage slot of the position of token in
+// the opted-out set, which is 0 unless token is opted out.
 func GetOptedOutSlot(token common.Address) common.Hash {
-	return mappingSlot(token, optedOutMapping)
+	return mappingSlot(token, optedOutPositions)
+}
+
+// GetRevisionSlot returns the proxy storage slot of the registry's revision,
+// which every change to its sets increments.
+func GetRevisionSlot() common.Hash {
+	return revision
 }
 
 // ------------------------------ Internals ------------------------------------
@@ -66,18 +96,25 @@ func GetOptedOutSlot(token common.Address) common.Hash {
 // PLACEHOLDER: the bytes spell "freeze" followed by zero padding.
 var contractAddress = hexutil.MustDecode("0x667265657a650000000000000000000000000000")
 
-// storageLocation is the ERC-7201 location of the registry's storage struct,
-// erc7201("sonic.freeze.registry"); its first fields are the `frozen` and
-// `optedOut` mappings.
+// Slots of the fields of the registry's storage struct at
+// erc7201("sonic.freeze.registry"). A set takes two slots, the length of its
+// list of members and the mapping of its members to their positions; the
+// members follow each other from the keccak256 hash of the slot holding the
+// length.
 var (
-	storageLocation = erc7201("sonic.freeze.registry")
-	frozenMapping   = field(0)
-	optedOutMapping = field(1)
+	storageLocation    = erc7201("sonic.freeze.registry")
+	frozenListLength   = offset(storageLocation, 0)
+	frozenPositions    = offset(storageLocation, 1)
+	optedOutListLength = offset(storageLocation, 2)
+	optedOutPositions  = offset(storageLocation, 3)
+	revision           = offset(storageLocation, 4)
+	frozenListStart    = crypto.Keccak256Hash(frozenListLength[:])
+	optedOutListStart  = crypto.Keccak256Hash(optedOutListLength[:])
 )
 
-// field returns the slot of the i-th field of the registry's storage struct.
-func field(i int64) common.Hash {
-	return common.BigToHash(new(big.Int).Add(storageLocation.Big(), big.NewInt(i)))
+// offset returns the i-th slot after slot.
+func offset(slot common.Hash, i uint64) common.Hash {
+	return common.BigToHash(new(big.Int).Add(slot.Big(), new(big.Int).SetUint64(i)))
 }
 
 // erc7201 computes keccak256(abi.encode(uint256(keccak256(id)) - 1)) & ~0xff.
