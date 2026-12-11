@@ -21,7 +21,9 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 )
@@ -121,10 +123,22 @@ func Test_ToEvmHeader(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			header := ToEvmHeader(tt.block)
+			header := ToEvmHeader(tt.block, opera.FakeNetRules(opera.GetBrioUpgrades()))
 			require.Equal(t, big.NewInt(int64(tt.block.Number)), header.Number)
 			require.Equal(t, tt.block.Hash, header.Hash)
 			require.Equal(t, tt.block.ParentHash, header.ParentHash)
+			// Sonic reports the empty withdrawals hash on every block.
+			require.NotNil(t, header.WithdrawalsHash)
+			require.Equal(t, types.EmptyWithdrawalsHash, *header.WithdrawalsHash)
 		})
 	}
+}
+
+func Test_ConvertBlock_CopiesDifficulty(t *testing.T) {
+	header := &types.Header{
+		Number:     big.NewInt(1),
+		Difficulty: big.NewInt(0x20000),
+	}
+	block := ConvertBlock(types.NewBlockWithHeader(header), nil)
+	require.Equal(t, big.NewInt(0x20000), block.Difficulty)
 }
