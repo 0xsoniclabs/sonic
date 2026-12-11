@@ -172,17 +172,7 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, s.b)
-	if err != nil {
-		return nil, err
-	}
-	var txIndex uint
-	if config != nil && config.TxIndex != nil {
-		txIndex = uint(*config.TxIndex)
-	}
-
-	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), s.b)
+	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +190,7 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	return s.traceCallExec(ctx, block, msg, statedb, tx, uint64(txIndex), traceOptions)
+	return s.traceCallExec(ctx, block, msg, statedb, tx, config.firstTxPosition(), traceOptions)
 }
 
 type TraceOptions struct {
@@ -617,19 +607,16 @@ func (r *CallRequest) UnmarshalJSON(data []byte) error {
 
 // CallMany - trace_callMany executes multiple call traces on top of the same block.
 // Call n is executed on top of the state produced by all previous calls n-1, so state
-// changes accumulate across the list. The optional config allows state overrides to be
-// applied once to the base state before any call is executed.
+// changes accumulate across the list. The base state is the state after the block,
+// or, if the config sets a transaction index, the state before that transaction of
+// the block. The optional config allows state overrides to be applied once to the
+// base state before any call is executed.
 func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig) ([]*txtrace.TraceCallResult, error) {
 	defer func(start time.Time) {
 		log.Debug("Executing trace_callMany call finished", "numCalls", len(calls), "runtime", time.Since(start))
 	}(time.Now())
 
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, s.b)
-	if err != nil {
-		return nil, err
-	}
-
-	_, statedb, err := stateAtTransaction(ctx, block, 0, s.b)
+	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
@@ -642,6 +629,10 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 		}
 	}
 
+	// The calls take the positions in the block following the transaction
+	// index, as if they were executed in place of the block's remaining
+	// transactions.
+	firstPosition := config.firstTxPosition()
 	results := make([]*txtrace.TraceCallResult, 0, len(calls))
 	for i, call := range calls {
 		traceOptions, err := parseTraceOptions(call.TraceTypes)
@@ -654,7 +645,7 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 			return nil, fmt.Errorf("call %d: %w", i, err)
 		}
 
-		result, err := s.traceCallExec(ctx, block, msg, statedb, tx, uint64(i), traceOptions)
+		result, err := s.traceCallExec(ctx, block, msg, statedb, tx, firstPosition+uint64(i), traceOptions)
 		if err != nil {
 			return nil, fmt.Errorf("call %d: %w", i, err)
 		}

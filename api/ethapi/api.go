@@ -2933,6 +2933,8 @@ func (api *PublicDebugAPI) traceBlock(ctx context.Context, block *evmcore.EvmBlo
 }
 
 // stateAtTransaction returns the execution environment of a certain transaction.
+// An index equal to the number of transactions of the block returns the state
+// after all transactions of the block, without a message.
 func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex int, b Backend) (_ *core.Message, _ state.StateDB, err error) {
 	// Short circuit if it's genesis block.
 	if block.NumberU64() == 0 {
@@ -2940,7 +2942,7 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 	}
 
 	// Check correct txIndex
-	if txIndex > len(block.Transactions) {
+	if txIndex < 0 || txIndex > len(block.Transactions) {
 		return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash)
 	}
 
@@ -2962,10 +2964,6 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 	}
 	defer vmenv.Release()
 	freezeChecker := rules.freezeChecker(statedb)
-
-	if txIndex == 0 && len(block.Transactions) == 0 {
-		return nil, statedb, nil
-	}
 
 	// Recompute transactions up to the target index.
 	chainConfig := b.ChainConfig(idx.Block(block.NumberU64()))
@@ -2996,7 +2994,55 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 		// Ensure any modifications are committed to the state
 		statedb.EndTransaction()
 	}
-	return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash)
+	// The index points behind the last transaction: the state after all
+	// transactions of the block is requested.
+	return nil, statedb, nil
+}
+
+// stateForTraceCall returns the state on which a call traced at the given
+// block is executed, together with the block providing the execution context.
+//
+// Without a transaction index, the state after the block is used, resolved in
+// the same way as for eth_call. In particular, latest, safe and finalized refer
+// to the last block with archive state. This is also what go-ethereum does.
+//
+// With a transaction index, the state of the parent block is loaded and the
+// transactions of the block before the index are replayed on it. Only the
+// parent block needs archive state for this, so latest, safe and finalized
+// refer to the current head block on this path.
+func stateForTraceCall(
+	ctx context.Context,
+	b Backend,
+	blockNrOrHash rpc.BlockNumberOrHash,
+	txIndex *hexutil.Uint,
+) (state.StateDB, *evmcore.EvmBlock, error) {
+	if txIndex == nil {
+		statedb, block, err := b.StateAndBlockByNumberOrHash(ctx, blockNrOrHash)
+		if err != nil {
+			return nil, nil, err
+		}
+		if statedb == nil || block == nil {
+			if statedb != nil {
+				statedb.Release()
+			}
+			return nil, nil, errors.New("header not found")
+		}
+		return statedb, block, nil
+	}
+	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, b)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Check the range before converting the index to int, where large values
+	// would become negative.
+	if uint64(*txIndex) > uint64(len(block.Transactions)) {
+		return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", uint64(*txIndex), block.Hash)
+	}
+	_, statedb, err := stateAtTransaction(ctx, block, int(*txIndex), b)
+	if err != nil {
+		return nil, nil, err
+	}
+	return statedb, block, nil
 }
 
 // TraceCallConfig is the config for traceCall API. It holds one more
@@ -3008,6 +3054,24 @@ type TraceCallConfig struct {
 	TxIndex        *hexutil.Uint
 }
 
+// txIndex returns the transaction index of the config, or nil if the config
+// or its index is not set.
+func (c *TraceCallConfig) txIndex() *hexutil.Uint {
+	if c == nil {
+		return nil
+	}
+	return c.TxIndex
+}
+
+// firstTxPosition returns the position in the block given to the first traced
+// call: the transaction index of the config, or 0 if it is not set.
+func (c *TraceCallConfig) firstTxPosition() uint64 {
+	if index := c.txIndex(); index != nil {
+		return uint64(*index)
+	}
+	return 0
+}
+
 // TraceCall is generating traces for non historical transactions.
 // It is similar to eth_call but with debug capabilities.
 func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig) (interface{}, error) {
@@ -3017,19 +3081,7 @@ func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, 
 		return nil, errors.New("tracing on top of pending is not supported")
 	}
 
-	// Get block
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, api.b)
-	if err != nil {
-		return nil, err
-	}
-
-	var txIndex uint
-	if config != nil && config.TxIndex != nil {
-		txIndex = uint(*config.TxIndex)
-	}
-
-	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), api.b)
+	statedb, block, err := stateForTraceCall(ctx, api.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}

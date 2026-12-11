@@ -504,7 +504,9 @@ func TestReplayTransactionOnEmptyBlock(t *testing.T) {
 
 	api := NewPublicDebugAPI(mockBackend, 10000, 10000, false)
 
-	_, err := api.TraceCall(context.Background(), getTxArgs(t), rpc.BlockNumberOrHashWithNumber(5), &TraceCallConfig{})
+	// The transaction index makes the call replay the block on its parent state.
+	txIndex := hexutil.Uint(0)
+	_, err := api.TraceCall(context.Background(), getTxArgs(t), rpc.BlockNumberOrHashWithNumber(5), &TraceCallConfig{TxIndex: &txIndex})
 	require.NoError(t, err, "must be possible to replay tx on empty block")
 }
 
@@ -523,8 +525,7 @@ func TestTraceCall_RestrictsTracersToWhitelist(t *testing.T) {
 		block.Number = big.NewInt(5)
 		any := gomock.Any()
 		mockBackend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
-		mockBackend.EXPECT().BlockByNumber(any, any).Return(block, nil).AnyTimes()
-		mockBackend.EXPECT().StateAndBlockByNumberOrHash(any, any).Return(mockState, nil, nil).AnyTimes()
+		mockBackend.EXPECT().StateAndBlockByNumberOrHash(any, any).Return(mockState, block, nil).AnyTimes()
 		mockBackend.EXPECT().RPCGasCap().Return(uint64(10000000)).AnyTimes()
 		mockBackend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(getEvmFunc(mockState)).AnyTimes()
 		mockBackend.EXPECT().ChainConfig(gomock.Any()).Return(&params.ChainConfig{}).AnyTimes()
@@ -1504,6 +1505,159 @@ func TestStateAtTransaction_ReleasesStateOnPreBlockSystemCallsError(t *testing.T
 	require.Nil(t, msg)
 	require.Nil(t, statedb)
 	// gomock verifies on cleanup that the state was released exactly once
+}
+
+func TestStateAtTransaction_IndexBehindLastTransaction_ReturnsStateAfterBlock(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	// A blob transaction with blob data is skipped when the block is replayed,
+	// so the block can be replayed without any state access.
+	skippedTx := types.MustSignNewTx(key, types.LatestSignerForChainID(big.NewInt(250)), &types.BlobTx{
+		ChainID:    uint256.NewInt(250),
+		Gas:        21_000,
+		BlobHashes: []common.Hash{{0x1}},
+	})
+	block := newTracingTestBlock(skippedTx)
+	backend, mockState := newTracingTestBackend(t, block, nil)
+
+	msg, statedb, err := stateAtTransaction(t.Context(), block, len(block.Transactions), backend)
+	require.NoError(t, err)
+	require.Nil(t, msg)
+	require.Same(t, mockState, statedb)
+	statedb.Release()
+}
+
+func TestStateAtTransaction_IndexOutOfRange_IsRejected(t *testing.T) {
+	block := newTracingTestBlock(types.NewTx(&types.LegacyTx{}))
+	backend := NewMockBackend(gomock.NewController(t))
+
+	for _, index := range []int{-1, len(block.Transactions) + 1} {
+		_, _, err := stateAtTransaction(t.Context(), block, index, backend)
+		require.ErrorContains(t, err, "out of range", "index %d", index)
+	}
+}
+
+func TestTraceCallConfig_TxIndexAndFirstTxPosition(t *testing.T) {
+	index := hexutil.Uint(3)
+	tests := map[string]struct {
+		config       *TraceCallConfig
+		wantIndex    *hexutil.Uint
+		wantPosition uint64
+	}{
+		"nil config":     {config: nil, wantIndex: nil, wantPosition: 0},
+		"index not set":  {config: &TraceCallConfig{}, wantIndex: nil, wantPosition: 0},
+		"index set to 3": {config: &TraceCallConfig{TxIndex: &index}, wantIndex: &index, wantPosition: 3},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.wantIndex, test.config.txIndex())
+			require.Equal(t, test.wantPosition, test.config.firstTxPosition())
+		})
+	}
+}
+
+func TestStateForTraceCall_WithoutTxIndex_UsesStateAfterBlock(t *testing.T) {
+	selectors := map[string]rpc.BlockNumberOrHash{
+		"latest": rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber),
+		"number": rpc.BlockNumberOrHashWithNumber(5),
+		"hash":   rpc.BlockNumberOrHashWithHash(common.Hash{0x5}, false),
+	}
+	for name, selector := range selectors {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockState := state.NewMockStateDB(ctrl)
+			block := newTracingTestBlock()
+			// The block and its state are resolved together, as for eth_call.
+			// No other block lookup may happen, in particular not of the head
+			// block, which may not have archive state yet.
+			backend := NewMockBackend(ctrl)
+			backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), selector).Return(mockState, block, nil)
+
+			statedb, gotBlock, err := stateForTraceCall(t.Context(), backend, selector, nil)
+			require.NoError(t, err)
+			require.Same(t, mockState, statedb)
+			require.Same(t, block, gotBlock)
+		})
+	}
+}
+
+func TestStateForTraceCall_WithoutTxIndex_ReportsLookupErrors(t *testing.T) {
+	selector := rpc.BlockNumberOrHashWithNumber(5)
+
+	t.Run("backend error", func(t *testing.T) {
+		injected := errors.New("injected")
+		backend := NewMockBackend(gomock.NewController(t))
+		backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), selector).Return(nil, nil, injected)
+
+		_, _, err := stateForTraceCall(t.Context(), backend, selector, nil)
+		require.ErrorIs(t, err, injected)
+	})
+
+	t.Run("missing block releases the state", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockState := state.NewMockStateDB(ctrl)
+		mockState.EXPECT().Release()
+		backend := NewMockBackend(ctrl)
+		backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), selector).Return(mockState, nil, nil)
+
+		_, _, err := stateForTraceCall(t.Context(), backend, selector, nil)
+		require.ErrorContains(t, err, "header not found")
+	})
+
+	t.Run("missing state", func(t *testing.T) {
+		backend := NewMockBackend(gomock.NewController(t))
+		backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), selector).Return(nil, newTracingTestBlock(), nil)
+
+		_, _, err := stateForTraceCall(t.Context(), backend, selector, nil)
+		require.ErrorContains(t, err, "header not found")
+	})
+}
+
+func TestStateForTraceCall_WithTxIndex_ReplaysBlockOnParentState(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	any := gomock.Any()
+	block := newTracingTestBlock()
+	mockState := state.NewMockStateDB(ctrl)
+
+	backend := NewMockBackend(ctrl)
+	backend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
+	backend.EXPECT().GetEVM(any, any, any, any, any).
+		DoAndReturn(makeTestEVM(opera.GetSonicUpgrades())).AnyTimes()
+	backend.EXPECT().ChainConfig(any).Return(makeChainConfig(opera.GetSonicUpgrades())).AnyTimes()
+	backend.EXPECT().BlockByNumber(any, rpc.BlockNumber(block.NumberU64())).Return(block, nil)
+	backend.EXPECT().StateAndBlockByNumberOrHash(any, rpc.BlockNumberOrHashWithHash(block.ParentHash, false)).
+		Return(mockState, nil, nil)
+
+	txIndex := hexutil.Uint(0)
+	statedb, gotBlock, err := stateForTraceCall(t.Context(), backend, rpc.BlockNumberOrHashWithNumber(5), &txIndex)
+	require.NoError(t, err)
+	require.Same(t, mockState, statedb)
+	require.Same(t, block, gotBlock)
+}
+
+func TestStateForTraceCall_WithTxIndex_ReportsErrors(t *testing.T) {
+	t.Run("missing block", func(t *testing.T) {
+		backend := NewMockBackend(gomock.NewController(t))
+		backend.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(5)).Return(nil, nil)
+
+		txIndex := hexutil.Uint(0)
+		_, _, err := stateForTraceCall(t.Context(), backend, rpc.BlockNumberOrHashWithNumber(5), &txIndex)
+		require.ErrorContains(t, err, "header not found")
+	})
+
+	for _, index := range []uint64{1, math.MaxInt64 + 1, math.MaxUint64} {
+		t.Run(fmt.Sprintf("index %d out of range", index), func(t *testing.T) {
+			// Indices that do not fit into an int must not wrap around to
+			// negative values.
+			block := newTracingTestBlock()
+			backend := NewMockBackend(gomock.NewController(t))
+			backend.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(5)).Return(block, nil)
+
+			txIndex := hexutil.Uint(index)
+			_, _, err := stateForTraceCall(t.Context(), backend, rpc.BlockNumberOrHashWithNumber(5), &txIndex)
+			require.ErrorContains(t, err, "out of range")
+		})
+	}
 }
 
 func TestStateAtTransaction_RejectsEarlierTransactionsOfFrozenSenders(t *testing.T) {
