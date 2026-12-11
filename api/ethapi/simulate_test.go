@@ -18,11 +18,13 @@ package ethapi
 
 import (
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/opera/contracts/evmwriter"
+	"github.com/0xsoniclabs/sonic/opera/contracts/mldsa44"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -1157,4 +1160,75 @@ func TestSimulateV1_TooManyCallsInTotal_ReturnsError(t *testing.T) {
 	}
 	_, err := api.SimulateV1(context.Background(), simOpts{BlockStateCalls: blocks}, nil)
 	require.ErrorContains(t, err, "too many calls:")
+}
+
+func TestSimulateV1_RunsTheMldsa44PrecompileStartingWithCanto(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	require.NoError(t, err)
+	msg := []byte("message")
+	sig, err := key.Sign(nil, msg, &mldsa.Options{})
+	require.NoError(t, err)
+	input := hexutil.Bytes(slices.Concat(key.PublicKey().Bytes(), sig, msg))
+
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		t.Run(name, func(t *testing.T) {
+			setup := newSimulateV1Setup()
+			setup.upgrades = upgrades
+			f := newSimulateV1HelperWith(t, setup)
+			f.mockState.EXPECT().GetCodeHash(gomock.Any()).AnyTimes()
+			setExpectedStateCalls(f.mockState)
+			f.mockState.EXPECT().GetStateHash().Return(common.Hash{})
+
+			from := common.Address{1}
+			to := mldsa44.ContractAddress
+			gas := hexutil.Uint64(1_000_000)
+			opts := simOpts{BlockStateCalls: []simBlock{{
+				Calls: []TransactionArgs{{From: &from, To: &to, Gas: &gas, Input: &input}},
+			}}}
+
+			results, err := f.api.SimulateV1(t.Context(), opts, &f.blkNr)
+
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.Len(t, results[0].calls, 1)
+			require.Equal(t, hexutil.Uint64(types.ReceiptStatusSuccessful), results[0].calls[0].Status)
+			var want hexutil.Bytes
+			if upgrades.Canto {
+				want = common.LeftPadBytes([]byte{1}, 32)
+			}
+			require.Equal(t, want, results[0].calls[0].ReturnValue)
+		})
+	}
+}
+
+func TestSimulateV1_CodeOverrideTakesPrecedenceOverTheMldsa44Precompile(t *testing.T) {
+	setup := newSimulateV1Setup()
+	setup.upgrades = opera.GetCantoUpgrades()
+	f := newSimulateV1HelperWith(t, setup)
+	// PUSH1 0x42 PUSH1 0x00 MSTORE PUSH1 0x20 PUSH1 0x00 RETURN
+	code := hexutil.Bytes{0x60, 0x42, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
+	precompile := mldsa44.ContractAddress
+	f.mockState.EXPECT().SetCode(precompile, []byte(code), gomock.Any())
+	f.mockState.EXPECT().GetCode(precompile).Return([]byte(code)).AnyTimes()
+	f.mockState.EXPECT().GetCodeHash(precompile).Return(crypto.Keccak256Hash(code)).AnyTimes()
+	setExpectedStateCalls(f.mockState)
+	f.mockState.EXPECT().GetStateHash().Return(common.Hash{})
+
+	from := common.Address{1}
+	gas := hexutil.Uint64(100_000)
+	opts := simOpts{
+		BlockStateCalls: []simBlock{{
+			StateOverrides: &StateOverride{precompile: {Code: &code}},
+			Calls:          []TransactionArgs{{From: &from, To: &precompile, Gas: &gas}},
+		}},
+	}
+
+	results, err := f.api.SimulateV1(t.Context(), opts, &f.blkNr)
+
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].calls, 1)
+	require.Equal(t, hexutil.Bytes(common.LeftPadBytes([]byte{0x42}, 32)), results[0].calls[0].ReturnValue)
+	require.Contains(t, opera.GetPrecompiles(opera.GetCantoUpgrades()), precompile,
+		"shared network configuration must not be modified")
 }

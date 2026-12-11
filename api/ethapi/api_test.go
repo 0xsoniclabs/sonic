@@ -25,6 +25,7 @@ import (
 	"math"
 	"math/big"
 	reflect "reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ import (
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/mldsa44"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	geth_math "github.com/ethereum/go-ethereum/common/math"
@@ -2751,6 +2753,32 @@ func TestAccessList_ReportsOnlyTheRevertReasonOfTheFreeze(t *testing.T) {
 				TransactionArgs{From: &sender, To: &contract, Nonce: &nonce, Gas: &gas, GasPrice: (*hexutil.Big)(big.NewInt(0))})
 			require.NoError(t, err)
 			require.Equal(t, test.wantErr, vmErr)
+		})
+	}
+}
+
+func TestAccessList_ExcludesTheMldsa44PrecompileStartingWithCanto(t *testing.T) {
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		t.Run(name, func(t *testing.T) {
+			sender, contract := common.Address{1}, common.Address{2}
+			precompile := mldsa44.ContractAddress
+			code := program.New().
+				Push(0).Push(0).Push(0).Push(0).Push(precompile).Op(vm.GAS).Op(vm.STATICCALL).
+				Op(vm.STOP).Bytes()
+			stateDb := state.NewMockStateDB(gomock.NewController(t))
+			stateDb.EXPECT().Copy().Return(stateDb).AnyTimes()
+			stateDb.EXPECT().GetCodeHash(gomock.Any()).AnyTimes()
+			backend := newCallTestBackendWithUpgrades(t, stateDb, big.NewInt(0), contract, code, upgrades)
+			backend.EXPECT().CurrentBlock().Return(&evmcore.EvmBlock{EvmHeader: evmcore.EvmHeader{Number: big.NewInt(1)}})
+			backend.EXPECT().ChainID().Return(big.NewInt(1))
+			nonce, gas := hexutil.Uint64(0), hexutil.Uint64(100_000)
+
+			acl, _, vmErr, err := AccessList(t.Context(), backend, rpc.BlockNumberOrHashWithNumber(1),
+				TransactionArgs{From: &sender, To: &contract, Nonce: &nonce, Gas: &gas, GasPrice: (*hexutil.Big)(big.NewInt(0))})
+			require.NoError(t, err)
+			require.NoError(t, vmErr)
+			listed := slices.ContainsFunc(acl, func(tuple types.AccessTuple) bool { return tuple.Address == precompile })
+			require.Equal(t, !upgrades.Canto, listed)
 		})
 	}
 }

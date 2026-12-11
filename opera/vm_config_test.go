@@ -19,11 +19,14 @@
 package opera_test
 
 import (
+	"crypto/mldsa"
 	"fmt"
 	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/mldsa44"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -62,6 +65,120 @@ func TestGetVmConfig_InsufficientBalanceIsAnErrorStartingWithCanto(t *testing.T)
 			require.Equal(t, !upgrades.Canto, vmConfig.InsufficientBalanceIsNotAnError)
 		})
 	}
+}
+
+func TestGetVmConfig_Mldsa44PrecompileIsActiveStartingWithCanto(t *testing.T) {
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		t.Run(name, func(t *testing.T) {
+			vmConfig := opera.GetVmConfig(opera.Rules{Upgrades: upgrades})
+
+			_, active := vmConfig.Precompiles[mldsa44.ContractAddress]
+			require.Equal(t, upgrades.Canto, active)
+			require.Equal(t, opera.GetPrecompiles(upgrades), vmConfig.Precompiles)
+		})
+	}
+}
+
+func TestPrecompiles_Mldsa44IsChargedTheSameInAllInterpreters(t *testing.T) {
+	input := newMldsa44Input(t)
+	gasNeeded := mldsa44.PreCompiledContract{}.RequiredGas(input)
+	for name, upgrades := range opera.GetAllHardForksInOrder() {
+		for _, readOnly := range []bool{false, true} {
+			for _, gas := range []uint64{gasNeeded + 1000, gasNeeded, gasNeeded - 1} {
+				t.Run(fmt.Sprintf("%s/readOnly=%t/gas=%d", name, readOnly, gas), func(t *testing.T) {
+					vmConfig := opera.GetVmConfig(opera.Rules{Upgrades: upgrades})
+					interpreters := map[string]vm.InterpreterFactory{
+						"processing": vmConfig.Interpreter,
+						"tracing":    vmConfig.InterpreterForTracing,
+					}
+					results := map[string][]byte{}
+					gasLeft := map[string]uint64{}
+					for interpreterName, interpreter := range interpreters {
+						vmConfig.Interpreter = interpreter
+						ret, left, err := callMldsa44(t, upgrades, vmConfig, readOnly, gas, input)
+						require.NoError(t, err, interpreterName)
+						results[interpreterName], gasLeft[interpreterName] = ret, left
+					}
+					require.Equal(t, results["tracing"], results["processing"])
+					require.Equal(t, gasLeft["tracing"], gasLeft["processing"])
+
+					output, success := results["processing"][:32], results["processing"][63] == 1
+					switch {
+					case !upgrades.Canto:
+						require.True(t, success, "a call to an empty account succeeds")
+						require.Equal(t, make([]byte, 32), output)
+					case gas < gasNeeded:
+						require.False(t, success, "the precompile must run out of gas")
+					default:
+						require.True(t, success)
+						require.Equal(t, common.LeftPadBytes([]byte{1}, 32), output)
+					}
+				})
+			}
+		}
+	}
+}
+
+// callMldsa44 runs a contract that hands its call data to the ML-DSA-44
+// precompile with the given gas and returns the precompile's 32-byte result
+// followed by the success flag of the call.
+func callMldsa44(
+	t *testing.T,
+	upgrades opera.Upgrades,
+	vmConfig vm.Config,
+	readOnly bool,
+	gas uint64,
+	input []byte,
+) ([]byte, uint64, error) {
+	t.Helper()
+	stateDB, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	require.NoError(t, err)
+
+	precompile := mldsa44.ContractAddress.Bytes()[18:]
+	code := []byte{
+		byte(vm.CALLDATASIZE), byte(vm.PUSH1), 0, byte(vm.PUSH1), 64, byte(vm.CALLDATACOPY),
+		byte(vm.PUSH1), 32, // retSize
+		byte(vm.PUSH1), 0, // retOffset
+		byte(vm.CALLDATASIZE), // argsSize
+		byte(vm.PUSH1), 64,    // argsOffset
+		byte(vm.PUSH2), precompile[0], precompile[1],
+		byte(vm.PUSH3), byte(gas >> 16), byte(gas >> 8), byte(gas),
+		byte(vm.STATICCALL),
+		byte(vm.PUSH1), 32, byte(vm.MSTORE),
+		byte(vm.PUSH1), 64, byte(vm.PUSH1), 0, byte(vm.RETURN),
+	}
+	caller := common.Address{1}
+	stateDB.SetCode(caller, code, tracing.CodeChangeUnspecified)
+
+	chainConfig := opera.CreateTransientEvmChainConfig(
+		opera.FakeNetworkID,
+		[]opera.UpgradeHeight{opera.MakeUpgradeHeight(upgrades, 0)},
+		0,
+	)
+	blockContext := vm.BlockContext{
+		CanTransfer: core.CanTransfer,
+		Transfer:    core.Transfer,
+		BlockNumber: big.NewInt(0),
+		Random:      &common.Hash{},
+	}
+	evm := vm.NewEVM(blockContext, stateDB, chainConfig, vmConfig)
+	budget := vm.NewGasBudget(1_000_000, 0)
+	if readOnly {
+		ret, left, err := evm.StaticCall(common.Address{2}, caller, input, budget)
+		return ret, left.ExecutionGas, err
+	}
+	ret, left, err := evm.Call(common.Address{2}, caller, input, budget, uint256.NewInt(0))
+	return ret, left.ExecutionGas, err
+}
+
+func newMldsa44Input(t *testing.T) []byte {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	require.NoError(t, err)
+	msg := []byte("message")
+	sig, err := key.Sign(nil, msg, &mldsa.Options{})
+	require.NoError(t, err)
+	return slices.Concat(key.PublicKey().Bytes(), sig, msg)
 }
 
 func TestGetVmConfig_NonBrioUpgrade_DoesNotSetMaxTxGas(t *testing.T) {
