@@ -21,6 +21,8 @@
 package freeze
 
 import (
+	"encoding/binary"
+
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/opera/contracts/systemcontracts"
@@ -34,6 +36,8 @@ import (
 type Checker interface {
 	// IsEnabled reports whether the freeze applies at all.
 	IsEnabled() bool
+	// Load prepares the checks of a transaction running on db.
+	Load(db StateReader)
 	// IsFrozen reports whether account is frozen.
 	IsFrozen(account common.Address) bool
 	// IsOptedOut reports whether token is opted out of the freeze: transfers
@@ -47,20 +51,15 @@ type StateReader interface {
 	GetStateAndCommittedState(common.Address, common.Hash) (common.Hash, common.Hash)
 }
 
-// UncachedRegistryChecker is a Checker reading the registry's storage slots
-// from a state as committed before the running transaction, so the
-// transaction's own writes to the registry do not apply to it. The zero
-// address, params.SystemAddress and the system contracts enabled by the
-// upgrades are never frozen, whatever the registry says, so that internal
-// transactions and system calls are never blocked.
+// UncachedRegistryChecker is a Checker reading each address's position slot
+// from the committed state of db, so the running transaction's own writes to
+// the registry do not apply to it.
 type UncachedRegistryChecker struct {
 	upgrades opera.Upgrades
 	db       StateReader
 }
 
-// NewUncachedRegistryChecker creates an UncachedRegistryChecker reading the
-// registry from db, reporting nothing as frozen or opted out unless upgrades
-// enable AccountFreeze.
+// NewUncachedRegistryChecker creates an UncachedRegistryChecker reading db.
 func NewUncachedRegistryChecker(upgrades opera.Upgrades, db StateReader) *UncachedRegistryChecker {
 	return &UncachedRegistryChecker{upgrades: upgrades, db: db}
 }
@@ -70,9 +69,13 @@ func (c *UncachedRegistryChecker) IsEnabled() bool {
 	return c.upgrades.AccountFreeze
 }
 
+// Load implements Checker. It does nothing, as every check reads the committed
+// state of the checker's db.
+func (c *UncachedRegistryChecker) Load(StateReader) {}
+
 // IsFrozen implements Checker.
 func (c *UncachedRegistryChecker) IsFrozen(account common.Address) bool {
-	if !c.IsEnabled() || account == (common.Address{}) || account == params.SystemAddress || systemcontracts.IsSystemContract(account, c.upgrades) {
+	if !c.IsEnabled() || isExempt(account, c.upgrades) {
 		return false
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenPositionSlot(account))
@@ -86,4 +89,73 @@ func (c *UncachedRegistryChecker) IsOptedOut(token common.Address) bool {
 	}
 	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutPositionSlot(token))
 	return committed != (common.Hash{})
+}
+
+// CachedRegistryChecker is a Checker holding the registry's sets as last
+// loaded. It is not safe for concurrent use.
+type CachedRegistryChecker struct {
+	revision common.Hash
+	upgrades opera.Upgrades
+	frozen   map[common.Address]bool
+	optedOut map[common.Address]bool
+}
+
+// NewCachedRegistryChecker creates a CachedRegistryChecker loaded from db.
+func NewCachedRegistryChecker(upgrades opera.Upgrades, db StateReader) *CachedRegistryChecker {
+	c := &CachedRegistryChecker{upgrades: upgrades}
+	c.Load(db)
+	return c
+}
+
+// SetUpgrades sets the upgrades the checks apply, keeping the loaded sets.
+func (c *CachedRegistryChecker) SetUpgrades(upgrades opera.Upgrades) {
+	c.upgrades = upgrades
+}
+
+// Load implements Checker, loading the registry's sets from the committed state
+// of db, so the running transaction's own writes to the registry do not apply to
+// it. It reads them again only if the registry's revision changed.
+func (c *CachedRegistryChecker) Load(db StateReader) {
+	if !c.upgrades.AccountFreeze {
+		return
+	}
+	_, revision := db.GetStateAndCommittedState(registry.GetAddress(), registry.GetRevisionSlot())
+	if c.frozen == nil || c.revision != revision {
+		c.revision = revision
+		c.frozen = readList(db, registry.GetFrozenListLengthSlot(), registry.GetFrozenListEntrySlot)
+		c.optedOut = readList(db, registry.GetOptedOutListLengthSlot(), registry.GetOptedOutListEntrySlot)
+	}
+}
+
+// IsEnabled implements Checker.
+func (c *CachedRegistryChecker) IsEnabled() bool {
+	return c.upgrades.AccountFreeze
+}
+
+// IsFrozen implements Checker.
+func (c *CachedRegistryChecker) IsFrozen(account common.Address) bool {
+	return c.IsEnabled() && c.frozen[account] && !isExempt(account, c.upgrades)
+}
+
+// IsOptedOut implements Checker.
+func (c *CachedRegistryChecker) IsOptedOut(token common.Address) bool {
+	return c.IsEnabled() && c.optedOut[token]
+}
+
+// readList returns the members of the registry list whose length is at lengthSlot.
+func readList(db StateReader, lengthSlot common.Hash, entrySlot func(uint64) common.Hash) map[common.Address]bool {
+	_, lengthBytes := db.GetStateAndCommittedState(registry.GetAddress(), lengthSlot)
+	length := binary.BigEndian.Uint64(lengthBytes[24:])
+	members := map[common.Address]bool{}
+	for i := range length {
+		_, member := db.GetStateAndCommittedState(registry.GetAddress(), entrySlot(i))
+		members[common.BytesToAddress(member[:])] = true
+	}
+	return members
+}
+
+// isExempt reports whether addr is never frozen, so that internal transactions
+// and system calls are never blocked.
+func isExempt(addr common.Address, upgrades opera.Upgrades) bool {
+	return addr == (common.Address{}) || addr == params.SystemAddress || systemcontracts.IsSystemContract(addr, upgrades)
 }

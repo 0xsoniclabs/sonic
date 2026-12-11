@@ -82,6 +82,18 @@ func (mr *MockCheckerMockRecorder) IsOptedOut(token any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsOptedOut", reflect.TypeOf((*MockChecker)(nil).IsOptedOut), token)
 }
 
+// Load mocks base method.
+func (m *MockChecker) Load(db StateReader) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Load", db)
+}
+
+// Load indicates an expected call of Load.
+func (mr *MockCheckerMockRecorder) Load(db any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Load", reflect.TypeOf((*MockChecker)(nil).Load), db)
+}
+
 // MockStateReader is a mock of StateReader interface.
 type MockStateReader struct {
 	ctrl     *gomock.Controller
