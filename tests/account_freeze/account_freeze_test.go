@@ -114,7 +114,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Empty(t, content["pending"])
 	})
 
-	t.Run("freeze applies from the transaction after the freezing one", func(t *testing.T) {
+	t.Run("freeze applies from the block after the freezing one", func(t *testing.T) {
 		sender := tests.MakeAccountWithBalance(t, net, oneS)
 		account := tests.NewAccount().Address()
 		abi, err := freeze_registry.RegistryMetaData.GetAbi()
@@ -136,14 +136,59 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		receipts, err := net.GetReceipts([]common.Hash{freezing.Hash(), payment.Hash()})
 		require.NoError(t, err)
 		require.Equal(t, receipts[0].BlockNumber, receipts[1].BlockNumber)
-		require.Equal(t, []uint64{types.ReceiptStatusSuccessful, types.ReceiptStatusFailed}, []uint64{receipts[0].Status, receipts[1].Status})
-		// the freezing transaction still pays account, as its own freeze does not apply to it
-		require.Equal(t, big.NewInt(1), balanceOf(t, client, account))
+		// the freeze does not apply in its own block, so both pay account
+		require.Equal(t, []uint64{types.ReceiptStatusSuccessful, types.ReceiptStatusSuccessful}, []uint64{receipts[0].Status, receipts[1].Status})
+		require.Equal(t, big.NewInt(2), balanceOf(t, client, account))
 
-		// tracing the payment replays the freeze before it
+		// tracing the payment replays the freeze before it, which does not apply either
 		var trace map[string]any
 		require.NoError(t, client.Client().Call(&trace, "debug_traceTransaction", payment.Hash(), map[string]any{"tracer": "callTracer"}))
-		require.Equal(t, "account is frozen: "+account.Hex()+" cannot move S", trace["revertReason"])
+		require.NotContains(t, trace, "error")
+
+		// a call traced behind the block's transactions runs in that block,
+		// unless a block override moves it to the next one
+		count, err := client.TransactionCount(t.Context(), receipts[1].BlockHash)
+		require.NoError(t, err)
+		call := map[string]any{"from": sender.Address(), "to": account, "value": (*hexutil.Big)(big.NewInt(1))}
+		number := hexutil.EncodeBig(receipts[1].BlockNumber)
+		config := map[string]any{"tracer": "callTracer", "txIndex": hexutil.Uint(count)}
+		var sameBlock, nextBlock map[string]any
+		require.NoError(t, client.Client().Call(&sameBlock, "debug_traceCall", call, number, config))
+		require.NotContains(t, sameBlock, "error")
+		config["blockOverrides"] = map[string]any{"number": (*hexutil.Big)(new(big.Int).Add(receipts[1].BlockNumber, big.NewInt(1)))}
+		require.NoError(t, client.Client().Call(&nextBlock, "debug_traceCall", call, number, config))
+		require.Equal(t, "account is frozen: "+account.Hex()+" cannot move S", nextBlock["revertReason"])
+
+		receipt, err := net.Run(valueTransfer(t, net, sender, account))
+		require.NoError(t, err)
+		require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+	})
+
+	t.Run("eth_simulateV1 applies a freeze from the next simulated block", func(t *testing.T) {
+		sender := tests.MakeAccountWithBalance(t, net, oneS)
+		account := tests.NewAccount().Address()
+		abi, err := freeze_registry.RegistryMetaData.GetAbi()
+		require.NoError(t, err)
+		input, err := abi.Pack("setFrozen", account, true)
+		require.NoError(t, err)
+		freezing := map[string]any{"from": sender.Address(), "to": freeze_registry.GetAddress(), "data": hexutil.Bytes(input)}
+		payment := map[string]any{"from": sender.Address(), "to": account, "value": (*hexutil.Big)(big.NewInt(1))}
+
+		type call struct {
+			Status hexutil.Uint64
+			Error  *struct{ Message string }
+		}
+		var blocks []struct{ Calls []call }
+		require.NoError(t, client.Client().Call(&blocks, "eth_simulateV1", map[string]any{"blockStateCalls": []any{
+			map[string]any{"calls": []any{freezing, payment}},
+			map[string]any{"calls": []any{payment}},
+		}}, "latest"))
+
+		frozenErr := &struct{ Message string }{"execution reverted: account is frozen: " + account.Hex() + " cannot move S"}
+		require.Equal(t, []struct{ Calls []call }{
+			{Calls: []call{{Status: 1}, {Status: 1}}},
+			{Calls: []call{{Status: 0, Error: frozenErr}}},
+		}, blocks)
 	})
 
 	t.Run("native S sent to a frozen account fails", func(t *testing.T) {
@@ -795,7 +840,7 @@ func TestAccountFreeze_BundledTransactions(t *testing.T) {
 		}
 	})
 
-	t.Run("freeze earlier in the same block rolls a bundle back", func(t *testing.T) {
+	t.Run("freeze earlier in the same block does not apply to a bundle", func(t *testing.T) {
 		account := tests.MakeAccountWithBalance(t, net, oneS)
 		// one sender sends both, as a block keeps only the order of the
 		// transactions of a sender
@@ -816,7 +861,7 @@ func TestAccountFreeze_BundledTransactions(t *testing.T) {
 		info, err := testbundles.WaitForBundleExecution(t.Context(), client.Client(), plan.Hash())
 		require.NoError(t, err)
 		require.EqualValues(t, receipt.BlockNumber.Uint64(), info.Block)
-		require.Zero(t, info.Count)
+		require.EqualValues(t, 1, info.Count)
 	})
 }
 

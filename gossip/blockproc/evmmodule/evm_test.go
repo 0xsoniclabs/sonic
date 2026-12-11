@@ -29,6 +29,7 @@ import (
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
@@ -151,18 +152,39 @@ func TestEVMModule_Start_HandsReplayModeAndInterpreterFactoryToProcessor(t *test
 func TestEVMModule_Start_GatesFreezeCheckerOnAccountFreeze(t *testing.T) {
 	tests := map[string]struct {
 		accountFreeze bool
+		reads         int // the revision and the lengths of both sets
 	}{
-		"disabled": {accountFreeze: false},
-		"enabled":  {accountFreeze: true},
+		"disabled": {accountFreeze: false, reads: 0},
+		"enabled":  {accountFreeze: true, reads: 3},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			stateDb := state.NewMockStateDB(gomock.NewController(t))
 			stateDb.EXPECT().BeginBlock(gomock.Any())
+			stateDb.EXPECT().GetStateAndCommittedState(registry.GetAddress(), gomock.Any()).Times(test.reads)
 			rules := opera.Rules{Upgrades: opera.Upgrades{GasSubsidies: true, AccountFreeze: test.accountFreeze}}
 			processor := New().Start(0, 0, 0, stateDb, nil, nil, rules, &params.ChainConfig{}, common.Hash{}, nil).(*OperaEVMProcessor)
-			require.Equal(t, freeze.NewUncachedRegistryChecker(rules.Upgrades, stateDb), processor.freezeChecker)
+			require.Equal(t, test.accountFreeze, processor.freezeChecker.IsEnabled())
 		})
+	}
+}
+
+func TestEVMModule_Start_KeepsTheFreezeSetsLoadedAcrossBlocks(t *testing.T) {
+	stateDb := state.NewMockStateDB(gomock.NewController(t))
+	stateDb.EXPECT().BeginBlock(gomock.Any()).Times(2)
+	// each block reads the revision once, the sets are loaded only once
+	// and checks read nothing
+	stateDb.EXPECT().GetStateAndCommittedState(registry.GetAddress(), registry.GetRevisionSlot()).Times(2)
+	stateDb.EXPECT().GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenListLengthSlot())
+	stateDb.EXPECT().GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutListLengthSlot())
+
+	module := New()
+	rules := opera.Rules{Upgrades: opera.Upgrades{AccountFreeze: true}}
+	for range 2 {
+		processor := module.Start(0, 0, 0, stateDb, nil, nil, rules, &params.ChainConfig{}, common.Hash{}, nil).(*OperaEVMProcessor)
+		for range 3 {
+			require.False(t, processor.freezeChecker.IsFrozen(common.Address{0xa}))
+		}
 	}
 }
 

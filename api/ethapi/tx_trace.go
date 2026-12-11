@@ -76,19 +76,20 @@ type evmSetup struct {
 	stateDiffLogger *txtrace.StateDiffLogger
 	vmTraceLogger   *txtrace.VmTraceLogger
 	activeState     state.StateDB  // may be wrapped for stateDiff/vmTrace
-	freezeChecker   freeze.Checker // reads the plain statedb
+	freezeChecker   freeze.Checker // reads the state the block starts from
 }
 
 // setupTracedEVM creates an EVM configured with the requested tracing hooks and
 // returns it together with the associated loggers and a cancel function.
 // The caller is responsible for calling cancel when execution is complete,
-// which also releases the EVM.
+// which also releases the EVM. The freeze checker reads freezeState.
 // noBaseFee should be true for simulated calls, false for historical replay.
 func setupTracedEVM(
 	ctx context.Context,
 	b Backend,
 	block *evmcore.EvmBlock,
 	statedb state.StateDB,
+	freezeState state.StateDB,
 	index uint64,
 	tracers TraceOptions,
 	noBaseFee bool,
@@ -103,7 +104,7 @@ func setupTracedEVM(
 		cfg.NoBaseFee = true
 	}
 
-	setup := &evmSetup{activeState: statedb, freezeChecker: rules.freezeChecker(statedb)}
+	setup := &evmSetup{activeState: statedb, freezeChecker: rules.freezeChecker(freezeState)}
 
 	if tracers.Trace {
 		setup.txTracer = txtrace.NewTraceStructLogger(block, uint(index))
@@ -172,15 +173,19 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
+	statedb, block, freezeState, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
 	defer statedb.Release()
+	defer freezeState.Release()
 
-	// Apply state overrides
+	// Apply state overrides, which are part of the state the block starts from
 	if config != nil {
 		if err := config.StateOverrides.Apply(statedb); err != nil {
+			return nil, err
+		}
+		if err := config.StateOverrides.Apply(freezeState); err != nil {
 			return nil, err
 		}
 	}
@@ -190,7 +195,7 @@ func (s *PublicTxTraceAPI) Call(ctx context.Context, args TransactionArgs, trace
 		return nil, err
 	}
 
-	return s.traceCallExec(ctx, block, msg, statedb, tx, config.firstTxPosition(), traceOptions)
+	return s.traceCallExec(ctx, block, msg, statedb, freezeState, tx, config.firstTxPosition(), traceOptions)
 }
 
 type TraceOptions struct {
@@ -287,16 +292,18 @@ func mergeVMHooks(orig, newHooks *tracing.Hooks) *tracing.Hooks {
 
 // traceCallExec executes a simulated transaction and returns a TraceCallResult
 // containing optional trace actions, state diff, and/or vmTrace based on the requested types.
+// The freeze checks read freezeState.
 func (s *PublicTxTraceAPI) traceCallExec(
 	ctx context.Context,
 	block *evmcore.EvmBlock,
 	msg *core.Message,
 	statedb state.StateDB,
+	freezeState state.StateDB,
 	tx *types.Transaction,
 	index uint64,
 	traceOptions TraceOptions,
 ) (*txtrace.TraceCallResult, error) {
-	tracedEVM, cancel, err := setupTracedEVM(ctx, s.b, block, statedb, index, traceOptions, true)
+	tracedEVM, cancel, err := setupTracedEVM(ctx, s.b, block, statedb, freezeState, index, traceOptions, true)
 	if err != nil {
 		return nil, err
 	}
@@ -445,13 +452,15 @@ func (s *PublicTxTraceAPI) replayBlock(ctx context.Context, block *evmcore.EvmBl
 		return nil, fmt.Errorf("cannot get state for block %v, error: %v", block.NumberU64(), err.Error())
 	}
 	defer state.Release()
+	freezeState := state.Copy()
+	defer freezeState.Release()
 
 	vmenv, rules, err := applyPreBlockSystemCalls(ctx, s.b, block, state)
 	if err != nil {
 		return nil, fmt.Errorf("cannot apply pre-block system calls for block %v, error: %v", block.NumberU64(), err.Error())
 	}
 	defer vmenv.Release()
-	freezeChecker := rules.freezeChecker(state)
+	freezeChecker := rules.freezeChecker(freezeState)
 
 	receipts, err := s.b.GetReceiptsByNumber(ctx, rpc.BlockNumber(blockNumber))
 	if err != nil {
@@ -473,7 +482,7 @@ func (s *PublicTxTraceAPI) replayBlock(ctx context.Context, block *evmcore.EvmBl
 				return nil, fmt.Errorf("no receipt found for transaction %s", tx.Hash().String())
 			}
 
-			txTraces, err := s.traceTx(ctx, msg, state, block, tx, uint64(receipts[i].TransactionIndex), receipts[i].Status)
+			txTraces, err := s.traceTx(ctx, msg, state, freezeState, block, tx, uint64(receipts[i].TransactionIndex), receipts[i].Status)
 			if err != nil {
 				return nil, fmt.Errorf("cannot get transaction trace for transaction %s, error %s", tx.Hash().String(), err)
 			} else {
@@ -530,16 +539,18 @@ func (s *PublicTxTraceAPI) replayBlock(ctx context.Context, block *evmcore.EvmBl
 
 // traceTx replays a historical transaction with full tracing and returns the action traces.
 // It validates the replayed execution status against the on-chain receipt status.
+// The freeze checks read freezeState.
 func (s *PublicTxTraceAPI) traceTx(
 	ctx context.Context,
 	msg *core.Message,
 	statedb state.StateDB,
+	freezeState state.StateDB,
 	block *evmcore.EvmBlock,
 	tx *types.Transaction,
 	index uint64,
 	status uint64,
 ) (*[]txtrace.ActionTrace, error) {
-	tracedEVM, cancel, err := setupTracedEVM(ctx, s.b, block, statedb, index, TraceOptions{Trace: true}, true)
+	tracedEVM, cancel, err := setupTracedEVM(ctx, s.b, block, statedb, freezeState, index, TraceOptions{Trace: true}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -616,15 +627,21 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 		log.Debug("Executing trace_callMany call finished", "numCalls", len(calls), "runtime", time.Since(start))
 	}(time.Now())
 
-	statedb, block, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
+	statedb, block, freezeState, err := stateForTraceCall(ctx, s.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
 	defer statedb.Release()
+	defer freezeState.Release()
 
-	// Apply state overrides to the base state before executing any call.
+	// Apply state overrides to the base state before executing any call. The
+	// calls run in one block, so all freeze checks read the state it starts
+	// from.
 	if config != nil {
 		if err := config.StateOverrides.Apply(statedb); err != nil {
+			return nil, err
+		}
+		if err := config.StateOverrides.Apply(freezeState); err != nil {
 			return nil, err
 		}
 	}
@@ -645,7 +662,7 @@ func (s *PublicTxTraceAPI) CallMany(ctx context.Context, calls []CallRequest, bl
 			return nil, fmt.Errorf("call %d: %w", i, err)
 		}
 
-		result, err := s.traceCallExec(ctx, block, msg, statedb, tx, firstPosition+uint64(i), traceOptions)
+		result, err := s.traceCallExec(ctx, block, msg, statedb, freezeState, tx, firstPosition+uint64(i), traceOptions)
 		if err != nil {
 			return nil, fmt.Errorf("call %d: %w", i, err)
 		}

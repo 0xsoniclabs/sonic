@@ -348,7 +348,10 @@ func (sim *simulator) processBlock(
 	}
 	activeState := evmstore.WrapStateDbWithLogger(sim.state, tracer.Hooks())
 
-	freezeChecker := sim.rules.freezeChecker(sim.state)
+	// the calls of the block must not change what its freeze checks read
+	freezeState := sim.state.Copy()
+	defer freezeState.Release()
+	freezeChecker := sim.rules.freezeChecker(freezeState)
 	evm := vm.NewEVM(blockContext, activeState, sim.chainConfig, vmConfig)
 	defer evm.Release()
 	if precompiles != nil {

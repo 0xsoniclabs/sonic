@@ -1256,9 +1256,16 @@ func DoCall(
 	if err != nil {
 		return nil, err
 	}
-	vmConfig, freezeChecker := rules.vmConfig, rules.freezeChecker(state)
+	freezeState := state
+	if len(preArgs) > 0 {
+		// the previous transactions run in the same block, so the freeze
+		// checks read a copy of the state the block starts from
+		freezeState = state.Copy()
+		defer freezeState.Release()
+	}
+	freezeChecker := rules.freezeChecker(freezeState)
 
-	evm, vmError, err := b.GetEVM(ctx, state, block.Header(), &vmConfig, blockCtx)
+	evm, vmError, err := b.GetEVM(ctx, state, block.Header(), &rules.vmConfig, blockCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -2644,11 +2651,12 @@ func (api *PublicDebugAPI) TraceTransaction(ctx context.Context, hash common.Has
 	if err != nil {
 		return nil, err
 	}
-	msg, statedb, err := stateAtTransaction(ctx, block, int(index), api.b)
+	msg, statedb, freezeState, err := stateAtTransaction(ctx, block, int(index), api.b)
 	if err != nil {
 		return nil, err
 	}
 	defer statedb.Release()
+	defer freezeState.Release()
 
 	txctx := &tracers.Context{
 		BlockHash:   block.Hash,
@@ -2657,7 +2665,7 @@ func (api *PublicDebugAPI) TraceTransaction(ctx context.Context, hash common.Has
 		TxHash:      hash,
 	}
 
-	return api.traceTx(ctx, tx, msg, txctx, block.Header(), statedb, config, nil)
+	return api.traceTx(ctx, tx, msg, txctx, block.Header(), statedb, freezeState, config, nil)
 }
 
 func isTracerWhitelisted(name string) bool {
@@ -2707,8 +2715,8 @@ func limitStructLogs(onOpcode tracing.OpcodeHook, limit int) tracing.OpcodeHook 
 }
 
 // traceTx configures a new tracer according to the provided configuration, and
-// executes the given message in the provided environment. The return value will
-// be tracer dependent.
+// executes the given message in the provided environment, with the freeze
+// checks reading freezeState. The return value will be tracer dependent.
 func (api *PublicDebugAPI) traceTx(
 	ctx context.Context,
 	tx *types.Transaction,
@@ -2716,6 +2724,7 @@ func (api *PublicDebugAPI) traceTx(
 	txctx *tracers.Context,
 	blockHeader *evmcore.EvmHeader,
 	statedb state.StateDB,
+	freezeState state.StateDB,
 	config *tracers.TraceConfig,
 	blockCtx *vm.BlockContext,
 ) (json.RawMessage, error) {
@@ -2806,7 +2815,7 @@ func (api *PublicDebugAPI) traceTx(
 		tx,
 		&usedGas,
 		vmenv,
-		rules.freezeChecker(statedb),
+		rules.freezeChecker(freezeState),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("tracing failed: %w", err)
@@ -2892,6 +2901,8 @@ func (api *PublicDebugAPI) traceBlock(ctx context.Context, block *evmcore.EvmBlo
 		return nil, err
 	}
 	defer statedb.Release()
+	freezeState := statedb.Copy()
+	defer freezeState.Release()
 
 	vmenv, _, err := applyPreBlockSystemCalls(ctx, api.b, block, statedb)
 	if err != nil {
@@ -2917,7 +2928,7 @@ func (api *PublicDebugAPI) traceBlock(ctx context.Context, block *evmcore.EvmBlo
 			TxIndex:     i,
 			TxHash:      tx.Hash(),
 		}
-		res, err := api.traceTx(ctx, tx, msg, txctx, block.Header(), statedb, config, nil)
+		res, err := api.traceTx(ctx, tx, msg, txctx, block.Header(), statedb, freezeState, config, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -2932,38 +2943,42 @@ func (api *PublicDebugAPI) traceBlock(ctx context.Context, block *evmcore.EvmBlo
 	return results, nil
 }
 
-// stateAtTransaction returns the execution environment of a certain transaction.
-// An index equal to the number of transactions of the block returns the state
-// after all transactions of the block, without a message.
-func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex int, b Backend) (_ *core.Message, _ state.StateDB, err error) {
+// stateAtTransaction returns the execution environment of a certain transaction
+// and a copy of the state the block starts from, which the freeze checks of
+// the block's transactions read. The caller releases both states. An index
+// equal to the number of transactions of the block returns the state after all
+// transactions of the block, without a message.
+func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex int, b Backend) (_ *core.Message, _ state.StateDB, _ state.StateDB, err error) {
 	// Short circuit if it's genesis block.
 	if block.NumberU64() == 0 {
-		return nil, nil, errors.New("no transaction in genesis")
+		return nil, nil, nil, errors.New("no transaction in genesis")
 	}
 
 	// Check correct txIndex
 	if txIndex < 0 || txIndex > len(block.Transactions) {
-		return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash)
+		return nil, nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash)
 	}
 
 	// Lookup the statedb of parent block from the live database,
 	// otherwise regenerate it on the flight.
 	statedb, _, err := b.StateAndBlockByNumberOrHash(ctx, rpc.BlockNumberOrHashWithHash(block.ParentHash, false))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	freezeState := statedb.Copy()
 	defer func() {
 		if err != nil {
+			freezeState.Release()
 			statedb.Release()
 		}
 	}()
 
 	vmenv, rules, err := applyPreBlockSystemCalls(ctx, b, block, statedb)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer vmenv.Release()
-	freezeChecker := rules.freezeChecker(statedb)
+	freezeChecker := rules.freezeChecker(freezeState)
 
 	// Recompute transactions up to the target index.
 	chainConfig := b.ChainConfig(idx.Block(block.NumberU64()))
@@ -2972,10 +2987,10 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 		// Assemble the transaction call message and return if the requested offset
 		msg, err := evmcore.TxAsMessage(tx, signer, block.BaseFee)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if idx == txIndex {
-			return msg, statedb, nil
+			return msg, statedb, freezeState, nil
 		}
 
 		// For now, Sonic only supports Blob transactions without blob data.
@@ -2989,18 +3004,20 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 
 		statedb.SetTxContext(tx.Hash(), idx, uint32(idx+1))
 		if _, err := freeze.ApplyMessage(vmenv, msg, core.NewGasPool(tx.Gas()), freezeChecker); err != nil {
-			return nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
+			return nil, nil, nil, fmt.Errorf("transaction %#x failed: %v", tx.Hash(), err)
 		}
 		// Ensure any modifications are committed to the state
 		statedb.EndTransaction()
 	}
 	// The index points behind the last transaction: the state after all
 	// transactions of the block is requested.
-	return nil, statedb, nil
+	return nil, statedb, freezeState, nil
 }
 
 // stateForTraceCall returns the state on which a call traced at the given
-// block is executed, together with the block providing the execution context.
+// block is executed, together with the block providing the execution context
+// and a copy of the state the traced calls' block starts from, which their
+// freeze checks read. The caller releases both states.
 //
 // Without a transaction index, the state after the block is used, resolved in
 // the same way as for eth_call. In particular, latest, safe and finalized refer
@@ -3015,34 +3032,34 @@ func stateForTraceCall(
 	b Backend,
 	blockNrOrHash rpc.BlockNumberOrHash,
 	txIndex *hexutil.Uint,
-) (state.StateDB, *evmcore.EvmBlock, error) {
+) (state.StateDB, *evmcore.EvmBlock, state.StateDB, error) {
 	if txIndex == nil {
 		statedb, block, err := b.StateAndBlockByNumberOrHash(ctx, blockNrOrHash)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if statedb == nil || block == nil {
 			if statedb != nil {
 				statedb.Release()
 			}
-			return nil, nil, errors.New("header not found")
+			return nil, nil, nil, errors.New("header not found")
 		}
-		return statedb, block, nil
+		return statedb, block, statedb.Copy(), nil
 	}
 	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, b)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Check the range before converting the index to int, where large values
 	// would become negative.
 	if uint64(*txIndex) > uint64(len(block.Transactions)) {
-		return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", uint64(*txIndex), block.Hash)
+		return nil, nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", uint64(*txIndex), block.Hash)
 	}
-	_, statedb, err := stateAtTransaction(ctx, block, int(*txIndex), b)
+	_, statedb, freezeState, err := stateAtTransaction(ctx, block, int(*txIndex), b)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return statedb, block, nil
+	return statedb, block, freezeState, nil
 }
 
 // TraceCallConfig is the config for traceCall API. It holds one more
@@ -3081,11 +3098,12 @@ func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, 
 		return nil, errors.New("tracing on top of pending is not supported")
 	}
 
-	statedb, block, err := stateForTraceCall(ctx, api.b, blockNrOrHash, config.txIndex())
+	statedb, block, freezeState, err := stateForTraceCall(ctx, api.b, blockNrOrHash, config.txIndex())
 	if err != nil {
 		return nil, err
 	}
 	defer statedb.Release()
+	defer func() { freezeState.Release() }()
 
 	var blockOverrides *BlockOverrides
 	if config != nil {
@@ -3104,10 +3122,18 @@ func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	blockCtx := overriddenBlockContext(ctx, api.b, &block.EvmHeader, blockOverrides)
+	if config.txIndex() != nil && isNextBlock(&blockCtx, &block.EvmHeader) {
+		// the next block starts from the replayed state
+		freezeState.Release()
+		freezeState = statedb.Copy()
+	}
 
-	// Apply state overrides
+	// Apply state overrides, which are part of the state the block starts from
 	if config != nil && config.StateOverrides != nil {
 		if err := config.StateOverrides.Apply(statedb); err != nil {
+			return nil, err
+		}
+		if err := config.StateOverrides.Apply(freezeState); err != nil {
 			return nil, err
 		}
 	}
@@ -3127,7 +3153,7 @@ func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, 
 		traceConfig = &config.TraceConfig
 	}
 
-	return api.traceTx(ctx, tx, msg, new(tracers.Context), &block.EvmHeader, statedb, traceConfig, &blockCtx)
+	return api.traceTx(ctx, tx, msg, new(tracers.Context), &block.EvmHeader, statedb, freezeState, traceConfig, &blockCtx)
 }
 
 // getEvmBlockFromNumberOrHash returns EvmBlock from block number or block hash

@@ -155,9 +155,11 @@ func getExecutionRules(
 	}, nil
 }
 
-// freezeChecker returns the checker of the account freeze for messages running
-// on state. It reads the freeze registry from state, so a state override of
-// the registry changes the freeze status in a call.
+// freezeChecker returns the checker of the account freeze for the messages of
+// a block. It reads the freeze registry from the committed state of state, so
+// a state override of the registry changes the freeze status in a call. That
+// must stay the state the block starts from while the messages run: the state
+// a single message runs on, or a copy taken before the first of several.
 func (r executionRules) freezeChecker(state freeze.StateReader) freeze.Checker {
 	return freeze.NewUncachedRegistryChecker(r.upgrades, state)
 }
