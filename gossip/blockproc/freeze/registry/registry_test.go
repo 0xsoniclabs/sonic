@@ -35,18 +35,33 @@ import (
 // The client reads the registry's storage directly, so this pins the slots it
 // computes to the layout of the compiled contract behind the proxy.
 func TestRegistry_SlotsMatchContractLayoutBehindProxy(t *testing.T) {
-	r := newRegistryBehindProxy(t)
-
-	addr := common.Address{0: 0xa, 19: 0xb}
-	for method, slot := range map[string]common.Hash{
-		"setFrozen":   GetFrozenSlot(addr),
-		"setOptedOut": GetOptedOutSlot(addr),
-	} {
-		r.call(method, addr, true)
-		require.NotEqual(t, common.Hash{}, r.db.GetState(GetAddress(), slot), method)
-		require.Equal(t, common.Hash{}, r.db.GetState(r.implementation, slot), method)
-		r.call(method, addr, false)
-		require.Equal(t, common.Hash{}, r.db.GetState(GetAddress(), slot), method)
+	tests := map[string]struct {
+		lengthSlot   common.Hash
+		entrySlot    func(uint64) common.Hash
+		positionSlot func(common.Address) common.Hash
+	}{
+		"setFrozen":   {lengthSlot: GetFrozenListLengthSlot(), entrySlot: GetFrozenListEntrySlot, positionSlot: GetFrozenSlot},
+		"setOptedOut": {lengthSlot: GetOptedOutListLengthSlot(), entrySlot: GetOptedOutListEntrySlot, positionSlot: GetOptedOutSlot},
+	}
+	for method, test := range tests {
+		t.Run(method, func(t *testing.T) {
+			r := newRegistryBehindProxy(t)
+			a, b := common.Address{0: 0xa, 19: 0xb}, common.Address{0xc}
+			r.call(method, a, true)
+			r.call(method, b, true)
+			r.call(method, a, false) // moves b into a's place
+			for slot, value := range map[common.Hash]common.Hash{
+				test.lengthSlot:      {31: 1},
+				test.entrySlot(0):    common.BytesToHash(b[:]),
+				test.entrySlot(1):    {},
+				test.positionSlot(a): {},
+				test.positionSlot(b): {31: 1},
+				GetRevisionSlot():    {31: 3},
+			} {
+				require.Equal(t, value, r.db.GetState(GetAddress(), slot))
+				require.Equal(t, common.Hash{}, r.db.GetState(r.implementation, slot))
+			}
+		})
 	}
 }
 
