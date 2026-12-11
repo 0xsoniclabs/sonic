@@ -21,6 +21,7 @@ import (
 	"math/big"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
@@ -41,9 +42,10 @@ type Scheduler struct {
 
 // NewScheduler creates a new scheduler to be used in the the block emitter. The
 // provided chain is used to obtain the current state of the chain whenever
-// transactions need to be scheduled.
-func NewScheduler(chain Chain) *Scheduler {
-	return newScheduler(&evmProcessorFactory{chain: chain})
+// transactions need to be scheduled, and freezeChecker is loaded with its
+// freeze sets.
+func NewScheduler(chain Chain, freezeChecker *freeze.CachedRegistryChecker) *Scheduler {
+	return newScheduler(&evmProcessorFactory{chain: chain, freezeChecker: freezeChecker})
 }
 
 // newScheduler is an internal factory with customizable processor

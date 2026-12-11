@@ -355,7 +355,9 @@ type TxPool struct {
 
 	bundleEvaluationCache BundleEvaluator // Cache for bundle evaluation results
 
-	freezeCheckerFactory func(state.StateDB) freeze.Checker // Creates the freeze checker of a state
+	loadFreezeChecker func(state.StateDB) freeze.Checker // Loads freezeChecker from a state for the sender checks
+	freezeChecker     freeze.CachedRegistryChecker       // The freeze sets of the head state, used under the pool lock
+	headFreezeChecker freeze.Checker                     // The checker loaded from currentState for the sender checks
 }
 
 type txpoolResetRequest struct {
@@ -414,10 +416,10 @@ func newTxPool(
 		subsidiesCheckerCache:   utils.NewCheckerCache(-1), // use default size
 
 		bundleEvaluationCache: bundlesCache,
-
-		freezeCheckerFactory: func(db state.StateDB) freeze.Checker {
-			return freeze.NewUncachedRegistryChecker(chain.CurrentRules().Upgrades, db)
-		},
+	}
+	pool.loadFreezeChecker = func(db state.StateDB) freeze.Checker {
+		pool.freezeChecker.Load(chain.CurrentRules().Upgrades, db)
+		return &pool.freezeChecker
 	}
 	pool.locals = newAccountSet(pool.signer)
 	for _, addr := range config.Locals {
@@ -780,12 +782,13 @@ func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
 		pool.currentState,
 		subsidiesChecker,
 		pool.bundleEvaluationCache,
+		&pool.freezeChecker,
 		pool.signer,
 	)
 	if err != nil {
 		return err
 	}
-	if err := validateTxForFreeze(tx, pool.freezeCheckerFactory(pool.currentState), pool.signer); err != nil {
+	if err := validateTxForFreeze(tx, pool.headFreezeChecker, pool.signer); err != nil {
 		return err
 	}
 	return pool.validateAuth(tx)
@@ -1571,6 +1574,7 @@ func (pool *TxPool) reset(oldHead, newHead *EvmHeader) {
 		pool.currentState.Release() // release only when obtaining of the new StateDB succeed
 	}
 	pool.currentState = statedb
+	pool.headFreezeChecker = pool.loadFreezeChecker(statedb)
 	pool.pendingNonces = newTxNoncer(statedb)
 	pool.currentMaxGas = pool.chain.CurrentMaxGasLimit()
 
@@ -1601,7 +1605,7 @@ func (pool *TxPool) promoteExecutables(accounts []common.Address) []*types.Trans
 	var promoted []*types.Transaction
 
 	isSponsored := pool.getSubsidiesCheckerForReorg()
-	evaluateBundleStatus := newBundlesChecker(pool.bundleEvaluationCache, pool.chain, pool.currentState)
+	evaluateBundleStatus := newBundlesChecker(pool.bundleEvaluationCache, pool.chain, pool.currentState, &pool.freezeChecker)
 	canPromote := func(tx *types.Transaction) bool {
 		if pool.chain.CurrentRules().Upgrades.Brio {
 			if bundle.IsEnvelope(tx) {
@@ -1832,7 +1836,7 @@ func (pool *TxPool) truncateQueue() {
 // to trigger a re-heap is this function
 func (pool *TxPool) demoteUnexecutables() {
 	isSponsored := pool.getSubsidiesCheckerForReorg()
-	evaluateBundle := newBundlesChecker(pool.bundleEvaluationCache, pool.chain, pool.currentState)
+	evaluateBundle := newBundlesChecker(pool.bundleEvaluationCache, pool.chain, pool.currentState, &pool.freezeChecker)
 
 	// Iterate over all accounts and demote any non-executable transactions
 	for addr, list := range pool.pending {
@@ -1909,7 +1913,7 @@ func (pool *TxPool) demoteUnexecutables() {
 // senders. It runs after demoteUnexecutables, so that mined transactions are
 // already gone and removing the rest leaves the pending nonce at the state's.
 func (pool *TxPool) dropFrozenSenders() map[common.Address]struct{} {
-	checker := pool.freezeCheckerFactory(pool.currentState)
+	checker := pool.headFreezeChecker
 	frozen := map[common.Address]struct{}{}
 	for _, txs := range []map[common.Address]*txList{pool.pending, pool.queue} {
 		for addr := range txs {

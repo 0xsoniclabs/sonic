@@ -43,6 +43,7 @@ import (
 	"github.com/ethereum/go-ethereum/metrics"
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities"
 	"github.com/0xsoniclabs/sonic/gossip/emitter/config"
 	"github.com/0xsoniclabs/sonic/gossip/emitter/originatedtxs"
@@ -175,6 +176,10 @@ type Emitter struct {
 	eventEmissionThrottler throttler.ThrottlingState
 
 	bundleCache evmcore.BundleEvaluator
+
+	// freezeChecker holds the freeze sets of the head state for the trial runs
+	// of scheduling and bundle checks, which all run from EmitEvent.
+	freezeChecker freeze.CachedRegistryChecker
 }
 
 type BaseFeeSource interface {

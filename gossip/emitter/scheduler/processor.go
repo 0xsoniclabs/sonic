@@ -18,6 +18,7 @@ package scheduler
 
 import (
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/ethereum/go-ethereum/core/types"
 )
@@ -61,6 +62,9 @@ type evmProcessorFactory struct {
 	// chain provides access to the chain state retained by the client,
 	// including the current chain configuration and the state database.
 	chain Chain
+
+	// freezeChecker holds the freeze sets of the head state.
+	freezeChecker *freeze.CachedRegistryChecker
 }
 
 func (p *evmProcessorFactory) beginBlock(
@@ -68,7 +72,7 @@ func (p *evmProcessorFactory) beginBlock(
 ) processor {
 	state := p.chain.StateDB()
 	return &evmProcessor{
-		processor: evmcore.NewTransactionProcessorForBlock(p.chain, state, block),
+		processor: evmcore.NewTransactionProcessorForBlock(p.chain, state, block, p.freezeChecker),
 		stateDb:   state,
 	}
 }

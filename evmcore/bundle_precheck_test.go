@@ -27,6 +27,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
@@ -53,7 +54,7 @@ func Test_GetBundleState_BundlesDisabled_ReturnsNonExecutable(t *testing.T) {
 	_, _, err := bundle.ValidateEnvelope(nil, invalidBundle)
 	require.Error(t, err)
 
-	state := GetBundleState(chainState, nil, invalidBundle)
+	state := GetBundleState(chainState, nil, invalidBundle, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makePermanentlyBlockedState("transaction bundles are not enabled on this network"))
 }
 
@@ -70,7 +71,7 @@ func Test_GetBundleState_InvalidBundle_ReturnsNonExecutable(t *testing.T) {
 	_, _, err := bundle.ValidateEnvelope(signer, invalidBundle)
 	require.Error(t, err)
 
-	state := GetBundleState(chainState, nil, invalidBundle)
+	state := GetBundleState(chainState, nil, invalidBundle, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makePermanentlyBlockedState(fmt.Sprintf("invalid bundle: %v", err)))
 }
 
@@ -95,7 +96,7 @@ func Test_GetBundleState_OutdatedBundle_ReturnsNonExecutable(t *testing.T) {
 	_, _, err := bundle.ValidateEnvelope(signer, envelope)
 	require.NoError(t, err)
 
-	state := GetBundleState(chainState, nil, envelope)
+	state := GetBundleState(chainState, nil, envelope, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makePermanentlyBlockedState("bundle has expired (block constraint)"))
 }
 
@@ -123,7 +124,7 @@ func Test_GetBundleState_FutureBundle_ReturnsTemporaryBlocked(t *testing.T) {
 	_, _, err := bundle.ValidateEnvelope(signer, envelop)
 	require.NoError(t, err)
 
-	state := GetBundleState(chainState, nil, envelop)
+	state := GetBundleState(chainState, nil, envelop, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makeTemporaryBlockedState("bundle targets future blocks"))
 }
 
@@ -153,7 +154,7 @@ func Test_GetBundleState_TooLateForTimePeriod_ReturnsNonExecutable(t *testing.T)
 	_, _, err := bundle.ValidateEnvelope(signer, envelope)
 	require.NoError(t, err)
 
-	state := GetBundleState(chainState, nil, envelope)
+	state := GetBundleState(chainState, nil, envelope, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makePermanentlyBlockedState("bundle has expired (time constraint)"))
 }
 
@@ -183,7 +184,7 @@ func Test_GetBundleState_ToEarlyForTimePeriod_ReturnsTemporaryBlocked(t *testing
 	_, _, err := bundle.ValidateEnvelope(signer, envelope)
 	require.NoError(t, err)
 
-	state := GetBundleState(chainState, nil, envelope)
+	state := GetBundleState(chainState, nil, envelope, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makeTemporaryBlockedState("bundle targets future time period"))
 }
 
@@ -210,7 +211,7 @@ func Test_GetBundleState_BundleHasAlreadyBeenProcessed_ReturnsPermanentlyBlocked
 	db := state.NewMockStateDB(ctrl)
 	db.EXPECT().HasBundleRecentlyBeenProcessed(gomock.Any()).Return(true)
 
-	state := GetBundleState(chainState, db, envelope)
+	state := GetBundleState(chainState, db, envelope, new(freeze.CachedRegistryChecker))
 	require.Equal(t, state, makePermanentlyBlockedState("bundle already processed"))
 }
 
@@ -656,7 +657,7 @@ func Test_trialRunBundle_DoesRunTransactionsThroughEVMAndReturnsIfTransactionsGo
 			stateDb.EXPECT().EndTransaction().AnyTimes()
 
 			// run the bundle through the EVM and check the result
-			gasEfficiency, valid := trialRunBundle(tc.envelope, chainState, stateDb)
+			gasEfficiency, valid := trialRunBundle(tc.envelope, chainState, stateDb, new(freeze.CachedRegistryChecker))
 			require.Equal(t, tc.expectedResult, valid)
 			require.NotNil(t, gasEfficiency)
 		})
@@ -851,7 +852,7 @@ func Test_trialRunBundle_UsesRandomPrevRandaoValue(t *testing.T) {
 
 	const N = 10
 	for range N {
-		trialRunBundle(envelope, chainState, db)
+		trialRunBundle(envelope, chainState, db, new(freeze.CachedRegistryChecker))
 	}
 	require.Len(seenHashes, N)
 }
@@ -1196,6 +1197,7 @@ type evaluationSignature func(
 	chain ChainStateForBundleEval,
 	stateDb state.StateDB,
 	envelope *types.Transaction,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) BundleState
 
 var _ evaluationSignature = GetBundleState
@@ -1224,7 +1226,7 @@ func Test_BundleEvaluationCache_IsThreadSafe(t *testing.T) {
 	for range goroutines {
 		go func() {
 			defer wg.Done()
-			cache.GetBundleState(chainState, stateDb, envelope)
+			cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
 		}()
 	}
 	wg.Wait()
@@ -1249,8 +1251,8 @@ func Test_BundleEvaluationCache_CachesWithinSameBlock(t *testing.T) {
 	envelope := bundle.NewBuilder().Build()
 	cache := NewBundleEvaluationCache()
 
-	result1 := cache.GetBundleState(chainState, stateDb, envelope)
-	result2 := cache.GetBundleState(chainState, stateDb, envelope)
+	result1 := cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
+	result2 := cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
 	require.Equal(t, result1, result2)
 	require.Equal(t, makePermanentlyBlockedState("bundle already processed"), result1)
 }
@@ -1275,9 +1277,9 @@ func Test_BundleEvaluationCache_ReEvaluatesOnBlockChange(t *testing.T) {
 	envelope := bundle.NewBuilder().Build()
 	cache := NewBundleEvaluationCache()
 
-	result1 := cache.GetBundleState(chainState, stateDb, envelope)
+	result1 := cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
 	blockNum = 101
-	result2 := cache.GetBundleState(chainState, stateDb, envelope)
+	result2 := cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
 
 	require.Equal(t, makePermanentlyBlockedState("bundle already processed"), result1)
 	require.Equal(t, makePermanentlyBlockedState("bundle already processed"), result2)
@@ -1311,8 +1313,8 @@ func Test_BundleEvaluationCache_AssumesBlock0IfNoHeaderAvailable(t *testing.T) {
 	envelope := bundle.NewBuilder().Build()
 	cache := NewBundleEvaluationCache()
 
-	result1 := cache.GetBundleState(chainState, stateDb, envelope)
-	result2 := cache.GetBundleState(chainState, stateDb, envelope)
+	result1 := cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
+	result2 := cache.GetBundleState(chainState, stateDb, envelope, new(freeze.CachedRegistryChecker))
 
 	require.Equal(t, result1, result2)
 	require.Equal(t, makePermanentlyBlockedState("bundle already processed"), result1)
@@ -1334,7 +1336,7 @@ func Test_BundleEvaluationCache_IgnoresNonEnvelopes(t *testing.T) {
 	tx := types.NewTx(&types.LegacyTx{})
 	cache := NewBundleEvaluationCache()
 
-	result := cache.GetBundleState(chainState, stateDb, tx)
+	result := cache.GetBundleState(chainState, stateDb, tx, new(freeze.CachedRegistryChecker))
 	require.Equal(t, makeRunnableState(nil), result)
 }
 
@@ -1356,7 +1358,7 @@ func Test_BundleEvaluationCache_ReturnsErrorForInvalidEnvelope(t *testing.T) {
 	})
 	cache := NewBundleEvaluationCache()
 
-	result := cache.GetBundleState(chainState, stateDb, tx)
+	result := cache.GetBundleState(chainState, stateDb, tx, new(freeze.CachedRegistryChecker))
 	require.Equal(t, makePermanentlyBlockedState("failed to decode transaction bundle: unexpected EOF"), result)
 }
 
