@@ -21,6 +21,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -38,7 +39,7 @@ func TestEvmProcessorFactory_BeginBlock_CreatesProcessor(t *testing.T) {
 	chain.EXPECT().GetCurrentChainConfig().Return(&params.ChainConfig{})
 
 	info := BlockInfo{}
-	factory := &evmProcessorFactory{chain: chain}
+	factory := &evmProcessorFactory{chain: chain, freezeChecker: new(freeze.CachedRegistryChecker)}
 	result := factory.beginBlock(info.toEvmBlock())
 	require.NotNil(t, result)
 }

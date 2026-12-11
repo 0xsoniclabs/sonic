@@ -12,6 +12,7 @@ package evmcore
 import (
 	reflect "reflect"
 
+	freeze "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	state "github.com/0xsoniclabs/sonic/inter/state"
 	opera "github.com/0xsoniclabs/sonic/opera"
 	common "github.com/ethereum/go-ethereum/common"
@@ -251,15 +252,15 @@ func (m *MockBundleEvaluator) EXPECT() *MockBundleEvaluatorMockRecorder {
 }
 
 // GetBundleState mocks base method.
-func (m *MockBundleEvaluator) GetBundleState(chain ChainStateForBundleEval, stateDb state.StateDB, envelope *types.Transaction) BundleState {
+func (m *MockBundleEvaluator) GetBundleState(chain ChainStateForBundleEval, stateDb state.StateDB, envelope *types.Transaction, freezeChecker *freeze.CachedRegistryChecker) BundleState {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetBundleState", chain, stateDb, envelope)
+	ret := m.ctrl.Call(m, "GetBundleState", chain, stateDb, envelope, freezeChecker)
 	ret0, _ := ret[0].(BundleState)
 	return ret0
 }
 
 // GetBundleState indicates an expected call of GetBundleState.
-func (mr *MockBundleEvaluatorMockRecorder) GetBundleState(chain, stateDb, envelope any) *gomock.Call {
+func (mr *MockBundleEvaluatorMockRecorder) GetBundleState(chain, stateDb, envelope, freezeChecker any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBundleState", reflect.TypeOf((*MockBundleEvaluator)(nil).GetBundleState), chain, stateDb, envelope)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBundleState", reflect.TypeOf((*MockBundleEvaluator)(nil).GetBundleState), chain, stateDb, envelope, freezeChecker)
 }

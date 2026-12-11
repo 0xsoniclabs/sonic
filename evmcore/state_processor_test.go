@@ -26,6 +26,7 @@ import (
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
+	freezeregistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -4907,8 +4908,11 @@ func TestNewTransactionProcessorForBlock_ConfiguresTransactionProcessorWithValue
 			chain.EXPECT().GetCurrentNetworkRules().Return(currentRules).AnyTimes()
 
 			state := state.NewMockStateDB(ctrl)
+			if test.accountFreeze {
+				state.EXPECT().GetStateAndCommittedState(freezeregistry.GetAddress(), gomock.Any()).Times(3) // the revision and the lengths of both sets
+			}
 
-			processor := NewTransactionProcessorForBlock(chain, state, block)
+			processor := NewTransactionProcessorForBlock(chain, state, block, new(freeze.CachedRegistryChecker))
 
 			require.Equal(block.Number, processor.blockNumber)
 			require.NotNil(processor.gp)
@@ -4919,9 +4923,25 @@ func TestNewTransactionProcessorForBlock_ConfiguresTransactionProcessorWithValue
 			require.EqualValues(0, processor.usedGas)
 			require.NotNil(processor.vmEnvironment)
 			require.Equal(currentRules.Upgrades, processor.upgrades)
-			require.Equal(freeze.NewUncachedRegistryChecker(currentRules.Upgrades, state), processor.freezeChecker)
+			require.IsType(&freeze.CachedRegistryChecker{}, processor.freezeChecker)
+			require.Equal(test.accountFreeze, processor.freezeChecker.IsEnabled())
 		})
 	}
+}
+
+func TestNewTransactionProcessorForBlock_ReusesTheLoadedFreezeSets(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	chain := NewMockChainState(ctrl)
+	chain.EXPECT().GetCurrentChainConfig().Return(&params.ChainConfig{ChainID: big.NewInt(1)}).Times(2)
+	chain.EXPECT().GetCurrentNetworkRules().Return(opera.Rules{Upgrades: opera.Upgrades{AccountFreeze: true}}).AnyTimes()
+	state := state.NewMockStateDB(ctrl)
+	state.EXPECT().GetStateAndCommittedState(freezeregistry.GetAddress(), gomock.Any()).Times(4) // the revision twice, the lengths of both sets once
+	block := &EvmBlock{EvmHeader: EvmHeader{Number: big.NewInt(1)}}
+
+	checker := new(freeze.CachedRegistryChecker)
+	NewTransactionProcessorForBlock(chain, state, block, checker)
+	second := NewTransactionProcessorForBlock(chain, state, block, checker)
+	require.Same(t, checker, second.freezeChecker)
 }
 
 func TestTransactionProcessor_Release_CanBeCalledRepeatedly(t *testing.T) {
@@ -4964,7 +4984,7 @@ func TestTransactionProcessor_Run_ForwardsTimeToBundleProcessing(t *testing.T) {
 		},
 	}
 
-	txProcessor := NewTransactionProcessorForBlock(chain, stateDb, block)
+	txProcessor := NewTransactionProcessorForBlock(chain, stateDb, block, new(freeze.CachedRegistryChecker))
 
 	// Processable Bundles should be processed.
 	processableBundle := bundle.NewBuilder().AllOf().SetNotBefore(currentTime).Build()

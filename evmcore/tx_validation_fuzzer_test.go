@@ -267,6 +267,7 @@ func FuzzValidateTransaction(f *testing.F) {
 			signedTx, opt, netRules, chain, state,
 			acceptAnySponsorshipRequest,
 			acceptAnyBundleTransaction(ctrl),
+			nil,
 			signer)
 
 		// create evm to check validateTx is consistent with processor.

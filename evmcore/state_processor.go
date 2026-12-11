@@ -789,11 +789,13 @@ type ChainState interface {
 
 // NewTransactionProcessorForBlock creates a new transaction processor to be used
 // for trial-running transaction sequences (e.g. in the emitter) in the context
-// of the given block.
+// of the given block. The state must be the chain's head state; freezeChecker
+// is loaded with the freeze sets it starts with.
 func NewTransactionProcessorForBlock(
 	chain ChainState,
 	state state.StateDB,
 	block *EvmBlock,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) *TransactionProcessor {
 	// TODO: follow-up task - align this with c_block_callbacks.go
 	// see https://github.com/0xsoniclabs/sonic-admin/issues/227
@@ -811,7 +813,9 @@ func NewTransactionProcessorForBlock(
 		rules.Upgrades,
 		nil,
 	)
-	return stateProcessor.BeginBlock(block, state, freeze.NewUncachedRegistryChecker(rules.Upgrades, state), vmConfig, gasLimit)
+	// the freeze sets are loaded before any trial-run transaction changes state
+	freezeChecker.Load(rules.Upgrades, state)
+	return stateProcessor.BeginBlock(block, state, freezeChecker, vmConfig, gasLimit)
 }
 
 // BeginBlock starts the processing of a new block and returns a function to

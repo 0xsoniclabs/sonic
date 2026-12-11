@@ -17,6 +17,7 @@
 package evmcore
 
 import (
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/ethereum/go-ethereum/common"
@@ -47,6 +48,7 @@ func newBundlesChecker(
 	cache BundleEvaluator,
 	chain StateReader,
 	stateDB state.StateDB,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) func(*types.Transaction) bundlePoolStatus {
 
 	adapter := chainAdapter{
@@ -54,7 +56,7 @@ func newBundlesChecker(
 		stateDb: stateDB,
 	}
 	return func(tx *types.Transaction) bundlePoolStatus {
-		bundleState := cache.GetBundleState(adapter, stateDB, tx)
+		bundleState := cache.GetBundleState(adapter, stateDB, tx, freezeChecker)
 		if bundleState.Executable {
 			return bundlePending
 		} else if bundleState.TemporarilyBlocked {
