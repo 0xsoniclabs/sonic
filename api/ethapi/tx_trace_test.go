@@ -90,7 +90,7 @@ func TestSetupTracedEVM_GetVmConfigError(t *testing.T) {
 	injected := fmt.Errorf("db unavailable")
 	backend.EXPECT().GetNetworkRules(gomock.Any(), gomock.Any()).Return(nil, injected)
 
-	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{}, false)
+	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{}, false)
 	defer cancel()
 
 	require.ErrorIs(t, err, injected, "error from GetVmConfig must be propagated")
@@ -108,7 +108,7 @@ func TestSetupTracedEVM_GetEVMError(t *testing.T) {
 	backend.EXPECT().GetEVM(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil, nil, injected)
 
-	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{}, false)
+	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{}, false)
 	defer cancel()
 
 	require.ErrorContains(t, err, injected.Error(), "error from GetEVM must be propagated")
@@ -120,7 +120,7 @@ func TestSetupTracedEVM_CancelStopsTheEVMAndCanBeCalledRepeatedly(t *testing.T) 
 	mockState := state.NewMockStateDB(ctrl)
 	backend := setupBackendForTracing(ctrl, mockState)
 
-	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{}, false)
+	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{}, false)
 	require.NoError(t, err)
 
 	cancel()
@@ -177,7 +177,7 @@ func TestSetupTracedEVM_LoggersRespectFlags(t *testing.T) {
 			mockState := state.NewMockStateDB(ctrl)
 			backend := setupBackendForTracing(ctrl, mockState)
 
-			setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{Trace: tt.wantTrace, StateDiff: tt.wantStateDiff}, false)
+			setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{Trace: tt.wantTrace, StateDiff: tt.wantStateDiff}, false)
 			defer cancel()
 
 			require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestSetupTracedEVM_NoBaseFeeFlag(t *testing.T) {
 					return makeTestEVM(opera.Upgrades{})(t.Context(), statedb, header, vmConfig, blockContext)
 				})
 
-			setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{}, tt.noBaseFee)
+			setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{}, tt.noBaseFee)
 			defer cancel()
 
 			require.NoError(t, err)
@@ -245,7 +245,7 @@ func TestSetupTracedEVM_ContextHasDeadlineFromRPCTimeout(t *testing.T) {
 			return makeTestEVM(opera.Upgrades{})(ctx, statedb, header, vmConfig, blockContext)
 		})
 
-	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{}, false)
+	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{}, false)
 	defer cancel()
 
 	require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestSetupTracedEVM_StateDiffWrapsState(t *testing.T) {
 			return makeTestEVM(opera.Upgrades{})(t.Context(), statedb, header, vmConfig, blockContext)
 		})
 
-	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{StateDiff: true}, false)
+	setup, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{StateDiff: true}, false)
 	defer cancel()
 
 	require.NoError(t, err)
@@ -297,7 +297,7 @@ func TestSetupTracedEVM_StateDiffUsesTracingInterpreter(t *testing.T) {
 			return makeTestEVM(opera.Upgrades{})(t.Context(), statedb, header, vmConfig, blockContext)
 		})
 
-	_, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, 0, TraceOptions{StateDiff: true}, false)
+	_, cancel, err := setupTracedEVM(t.Context(), backend, traceTestBlock(), mockState, mockState, 0, TraceOptions{StateDiff: true}, false)
 	defer cancel()
 
 	require.NoError(t, err)
@@ -321,6 +321,7 @@ func TestTraceCallExec_VmConfigError(t *testing.T) {
 		t.Context(),
 		traceTestBlock(),
 		traceTestMessage(from, to),
+		mockState,
 		mockState,
 		traceTestTx(),
 		0,
@@ -349,6 +350,7 @@ func TestTraceCallExec_TraceOnly(t *testing.T) {
 		t.Context(),
 		traceTestBlock(),
 		traceTestMessage(from, to),
+		mockState,
 		mockState,
 		traceTestTx(),
 		0,
@@ -381,6 +383,7 @@ func TestTraceCallExec_StateDiffOnly(t *testing.T) {
 		traceTestBlock(),
 		traceTestMessage(from, to),
 		mockState,
+		mockState,
 		traceTestTx(),
 		0,
 		TraceOptions{StateDiff: true},
@@ -411,6 +414,7 @@ func TestTraceCallExec_VMTraceOnly(t *testing.T) {
 		t.Context(),
 		traceTestBlock(),
 		traceTestMessage(from, to),
+		mockState,
 		mockState,
 		traceTestTx(),
 		0,
@@ -443,6 +447,7 @@ func TestTraceCallExec_AllTypes(t *testing.T) {
 		traceTestBlock(),
 		traceTestMessage(from, to),
 		mockState,
+		mockState,
 		traceTestTx(),
 		0,
 		TraceOptions{Trace: true, StateDiff: true, VmTrace: true},
@@ -468,6 +473,7 @@ func TestTraceCallExec_MissingGasPrice_ReturnsError(t *testing.T) {
 		traceTestBlock(),
 		&core.Message{},
 		mockState,
+		mockState,
 		traceTestTx(),
 		0,
 		TraceOptions{Trace: true},
@@ -486,6 +492,7 @@ func setupBackendForCallMany(t *testing.T) (*MockBackend, *state.MockStateDB) {
 	ctrl := gomock.NewController(t)
 	mockState := state.NewMockStateDB(ctrl)
 	mockState.EXPECT().Release().AnyTimes()
+	mockState.EXPECT().Copy().Return(mockState)
 	block := traceTestBlock()
 	backend := NewMockBackend(ctrl)
 	backend.EXPECT().GetNetworkRules(gomock.Any(), gomock.Any()).Return(&opera.Rules{}, nil).AnyTimes()

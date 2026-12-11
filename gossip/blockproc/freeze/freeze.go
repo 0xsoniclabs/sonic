@@ -17,7 +17,8 @@
 // Package freeze implements Sonic's account freeze: accounts the on-chain
 // registry lists as frozen may not move native S or tokens, except tokens whose
 // contracts the registry lists as opted out. Freeze status is read directly
-// from the registry's storage, never by calling the contract.
+// from the registry's storage as of the start of the block, never by calling
+// the contract.
 package freeze
 
 import (
@@ -32,7 +33,7 @@ import (
 
 //go:generate go tool mockgen -source=freeze.go -destination=freeze_mock.go -package=freeze
 
-// Checker reports the freeze status of addresses.
+// Checker reports the freeze status of addresses as of the start of a block.
 type Checker interface {
 	// IsEnabled reports whether the freeze applies at all.
 	IsEnabled() bool
@@ -50,8 +51,8 @@ type StateReader interface {
 }
 
 // UncachedRegistryChecker is a Checker reading each address's position slot
-// from the committed state of db, so the running transaction's own writes to
-// the registry do not apply to it.
+// from the committed state of db, which must be the state the block started
+// from, e.g. a copy taken before the block's transactions run.
 type UncachedRegistryChecker struct {
 	upgrades opera.Upgrades
 	db       StateReader
