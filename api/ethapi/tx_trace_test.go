@@ -497,6 +497,39 @@ func setupBackendForCallMany(t *testing.T) (*MockBackend, *state.MockStateDB) {
 	return backend, mockState
 }
 
+func TestTraceCallAndCallMany_UseBlockPostStateWithoutTxIndex(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockState := state.NewMockStateDB(ctrl)
+	mockState.EXPECT().Release().AnyTimes()
+	setExpectedStateCalls(mockState)
+	block := traceTestBlock()
+	block.Hash = common.Hash{0x05}
+	block.ParentHash = common.Hash{0x04}
+	backend := NewMockBackend(ctrl)
+	backend.EXPECT().GetNetworkRules(gomock.Any(), gomock.Any()).Return(&opera.Rules{}, nil).AnyTimes()
+	backend.EXPECT().RPCEVMTimeout().Return(time.Duration(0)).AnyTimes()
+	backend.EXPECT().GetEVM(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(makeTestEVM(opera.Upgrades{})).AnyTimes()
+	backend.EXPECT().RPCGasCap().Return(uint64(10_000_000)).AnyTimes()
+	// Both calls must run on the post-state resolved like eth_call, never on the
+	// parent, and must not look the block up separately (BlockByNumber).
+	blockNr := rpc.BlockNumberOrHashWithNumber(1)
+	backend.EXPECT().
+		StateAndBlockByNumberOrHash(gomock.Any(), blockNr).
+		Return(mockState, block, nil).
+		Times(2)
+
+	api := &PublicTxTraceAPI{b: backend}
+	from, to := common.Address{1}, common.Address{2}
+	args := TransactionArgs{From: &from, To: &to}
+
+	_, err := api.Call(t.Context(), args, []string{TraceTypeTrace}, blockNr, nil)
+	require.NoError(t, err)
+
+	_, err = api.CallMany(t.Context(), []CallRequest{{Args: args, TraceTypes: []string{TraceTypeTrace}}}, blockNr, nil)
+	require.NoError(t, err)
+}
+
 func TestCallMany_TraceTypeValidation(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -676,7 +709,7 @@ func TestCallMany_BlockNotFound(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	backend := NewMockBackend(ctrl)
 	injected := fmt.Errorf("block not found")
-	backend.EXPECT().BlockByNumber(gomock.Any(), gomock.Any()).Return(nil, injected)
+	backend.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), gomock.Any()).Return(nil, nil, injected)
 
 	api := &PublicTxTraceAPI{b: backend}
 	_, err := api.CallMany(t.Context(), []CallRequest{}, rpc.BlockNumberOrHashWithNumber(99), nil)
@@ -700,6 +733,9 @@ func TestTraceCalls_MissingBlock_ReportHeaderNotFound(t *testing.T) {
 		},
 	}
 
+	// Without txIndex the block and its state are resolved together, like
+	// eth_call; the backend reports a missing block as "header not found".
+	headerNotFound := fmt.Errorf("header not found")
 	blockHash := common.Hash{1}
 	selectors := map[string]struct {
 		blockNrOrHash rpc.BlockNumberOrHash
@@ -708,13 +744,13 @@ func TestTraceCalls_MissingBlock_ReportHeaderNotFound(t *testing.T) {
 		"number": {
 			blockNrOrHash: rpc.BlockNumberOrHashWithNumber(99),
 			expectLookup: func(b *MockBackend) {
-				b.EXPECT().BlockByNumber(gomock.Any(), rpc.BlockNumber(99)).Return(nil, nil)
+				b.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithNumber(99)).Return(nil, nil, headerNotFound)
 			},
 		},
 		"hash": {
 			blockNrOrHash: rpc.BlockNumberOrHashWithHash(blockHash, false),
 			expectLookup: func(b *MockBackend) {
-				b.EXPECT().BlockByHash(gomock.Any(), blockHash).Return(nil, nil)
+				b.EXPECT().StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithHash(blockHash, false)).Return(nil, nil, headerNotFound)
 			},
 		},
 	}

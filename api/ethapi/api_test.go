@@ -495,8 +495,8 @@ func TestReplayTransactionOnEmptyBlock(t *testing.T) {
 	block.Number = big.NewInt(5)
 	any := gomock.Any()
 	mockBackend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
-	mockBackend.EXPECT().BlockByNumber(any, any).Return(block, nil)
-	mockBackend.EXPECT().StateAndBlockByNumberOrHash(any, any).Return(mockState, nil, nil).AnyTimes()
+	mockBackend.EXPECT().BlockByNumber(any, any).Return(block, nil).AnyTimes()
+	mockBackend.EXPECT().StateAndBlockByNumberOrHash(any, any).Return(mockState, block, nil).AnyTimes()
 	mockBackend.EXPECT().RPCGasCap().Return(uint64(10000000)).AnyTimes()
 	mockBackend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(getEvmFunc(mockState)).AnyTimes()
 	mockBackend.EXPECT().ChainConfig(gomock.Any()).Return(&params.ChainConfig{}).AnyTimes()
@@ -508,6 +508,56 @@ func TestReplayTransactionOnEmptyBlock(t *testing.T) {
 	require.NoError(t, err, "must be possible to replay tx on empty block")
 }
 
+func TestTraceCall_StateSelectionFollowsTxIndex(t *testing.T) {
+	newBackend := func(t *testing.T) (*MockBackend, *state.MockStateDB) {
+		ctrl := gomock.NewController(t)
+		mockBackend := NewMockBackend(ctrl)
+		mockState := state.NewMockStateDB(ctrl)
+		any := gomock.Any()
+		mockBackend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
+		mockBackend.EXPECT().RPCGasCap().Return(uint64(10000000)).AnyTimes()
+		mockBackend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(getEvmFunc(mockState)).AnyTimes()
+		mockBackend.EXPECT().ChainConfig(gomock.Any()).Return(&params.ChainConfig{}).AnyTimes()
+		setExpectedStateCalls(mockState)
+		return mockBackend, mockState
+	}
+	newBlock := func(number int64) *evmcore.EvmBlock {
+		block := &evmcore.EvmBlock{}
+		block.Number = big.NewInt(number)
+		block.Hash = common.Hash{byte(number)}
+		block.ParentHash = common.Hash{byte(number - 1)}
+		return block
+	}
+
+	t.Run("omitted txIndex uses the post-state resolved like eth_call", func(t *testing.T) {
+		mockBackend, mockState := newBackend(t)
+		// latest resolves to the last block with archive state, which may trail
+		// the head; the trace must run on that block and its state, so the head
+		// block (BlockByNumber) must not be consulted at all.
+		latest := rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber)
+		mockBackend.EXPECT().
+			StateAndBlockByNumberOrHash(gomock.Any(), latest).
+			Return(mockState, newBlock(5), nil).
+			Times(1)
+		api := NewPublicDebugAPI(mockBackend, 10000, 10000, false)
+		_, err := api.TraceCall(context.Background(), getTxArgs(t), latest, &TraceCallConfig{})
+		require.NoError(t, err)
+	})
+
+	t.Run("explicit txIndex replays from the parent state", func(t *testing.T) {
+		mockBackend, mockState := newBackend(t)
+		block := newBlock(5)
+		mockBackend.EXPECT().BlockByNumber(gomock.Any(), gomock.Any()).Return(block, nil).AnyTimes()
+		mockBackend.EXPECT().
+			StateAndBlockByNumberOrHash(gomock.Any(), rpc.BlockNumberOrHashWithHash(block.ParentHash, false)).
+			Return(mockState, nil, nil).
+			Times(1)
+		api := NewPublicDebugAPI(mockBackend, 10000, 10000, false)
+		txIndex := hexutil.Uint(0)
+		_, err := api.TraceCall(context.Background(), getTxArgs(t), rpc.BlockNumberOrHashWithNumber(5), &TraceCallConfig{TxIndex: &txIndex})
+		require.NoError(t, err)
+	})
+}
 func TestTraceCall_RestrictsTracersToWhitelist(t *testing.T) {
 	const customJS = "{step:function(){},result:function(){return 0}}"
 	whitelisted := "callTracer"
@@ -524,7 +574,7 @@ func TestTraceCall_RestrictsTracersToWhitelist(t *testing.T) {
 		any := gomock.Any()
 		mockBackend.EXPECT().GetNetworkRules(any, any).Return(&opera.Rules{}, nil).AnyTimes()
 		mockBackend.EXPECT().BlockByNumber(any, any).Return(block, nil).AnyTimes()
-		mockBackend.EXPECT().StateAndBlockByNumberOrHash(any, any).Return(mockState, nil, nil).AnyTimes()
+		mockBackend.EXPECT().StateAndBlockByNumberOrHash(any, any).Return(mockState, block, nil).AnyTimes()
 		mockBackend.EXPECT().RPCGasCap().Return(uint64(10000000)).AnyTimes()
 		mockBackend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(getEvmFunc(mockState)).AnyTimes()
 		mockBackend.EXPECT().ChainConfig(gomock.Any()).Return(&params.ChainConfig{}).AnyTimes()

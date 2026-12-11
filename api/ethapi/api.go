@@ -2999,6 +2999,24 @@ func stateAtTransaction(ctx context.Context, block *evmcore.EvmBlock, txIndex in
 	return nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash)
 }
 
+// stateForCall returns the state and block a call simulated at blockNrOrHash
+// runs on. Without an explicit txIndex this is the state after the whole
+// block, resolved exactly like eth_call (so latest/safe/finalized follow the
+// last block with archive state), which is also what go-ethereum's
+// debug_traceCall uses. With txIndex the state is rebuilt from the parent
+// block and the block's transactions before that index are replayed.
+func stateForCall(ctx context.Context, blockNrOrHash rpc.BlockNumberOrHash, config *TraceCallConfig, b Backend) (state.StateDB, *evmcore.EvmBlock, error) {
+	if config != nil && config.TxIndex != nil {
+		block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, b)
+		if err != nil {
+			return nil, nil, err
+		}
+		_, statedb, err := stateAtTransaction(ctx, block, int(*config.TxIndex), b)
+		return statedb, block, err
+	}
+	return b.StateAndBlockByNumberOrHash(ctx, blockNrOrHash)
+}
+
 // TraceCallConfig is the config for traceCall API. It holds one more
 // field to override the state for tracing.
 type TraceCallConfig struct {
@@ -3017,19 +3035,8 @@ func (api *PublicDebugAPI) TraceCall(ctx context.Context, args TransactionArgs, 
 		return nil, errors.New("tracing on top of pending is not supported")
 	}
 
-	// Get block
-	block, err := getEvmBlockFromNumberOrHash(ctx, blockNrOrHash, api.b)
-	if err != nil {
-		return nil, err
-	}
-
-	var txIndex uint
-	if config != nil && config.TxIndex != nil {
-		txIndex = uint(*config.TxIndex)
-	}
-
-	// Get state
-	_, statedb, err := stateAtTransaction(ctx, block, int(txIndex), api.b)
+	// Get state and the block it belongs to
+	statedb, block, err := stateForCall(ctx, blockNrOrHash, config, api.b)
 	if err != nil {
 		return nil, err
 	}
