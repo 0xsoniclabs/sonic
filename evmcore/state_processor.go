@@ -811,7 +811,7 @@ func NewTransactionProcessorForBlock(
 		rules.Upgrades,
 		nil,
 	)
-	return stateProcessor.BeginBlock(block, state, freeze.NewRegistryChecker(rules.Upgrades, state), vmConfig, gasLimit)
+	return stateProcessor.BeginBlock(block, state, freeze.NewUncachedRegistryChecker(rules.Upgrades, state), vmConfig, gasLimit)
 }
 
 // BeginBlock starts the processing of a new block and returns a function to

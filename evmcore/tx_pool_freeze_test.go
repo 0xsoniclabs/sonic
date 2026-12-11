@@ -143,7 +143,7 @@ func TestTxPool_AccountFreeze_AppliesRegistryOnlyWhileEnabled(t *testing.T) {
 	frozen := crypto.PubkeyToAddress(key.PublicKey)
 	db := newTestTxPoolStateDb()
 	db.storage = map[common.Address]map[common.Hash]common.Hash{
-		freezeregistry.GetAddress(): {freezeregistry.GetFrozenSlot(frozen): {31: 1}},
+		freezeregistry.GetAddress(): {freezeregistry.GetFrozenPositionSlot(frozen): {31: 1}},
 	}
 	chain := accountFreezeTestBlockChain{NewTestBlockChain(db), new(atomic.Bool)}
 	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
@@ -168,7 +168,7 @@ func TestTxPool_AccountFreeze_ChecksWithTheCurrentUpgrades(t *testing.T) {
 	chain.accountFreeze.Store(true)
 	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
 	defer pool.Stop()
-	require.Equal(t, freeze.NewRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), pool.freezeCheckerFactory(db))
+	require.Equal(t, freeze.NewUncachedRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), pool.freezeCheckerFactory(db))
 }
 
 // setupAccountFreezeTxPool is setupTxPool with freeze status reported by checker.

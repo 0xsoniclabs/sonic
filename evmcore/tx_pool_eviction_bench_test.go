@@ -132,7 +132,7 @@ func newEvictionBenchEnv(b *testing.B, senders int) *evictionBenchEnv {
 	db.CreateAccount(freezeregistry.GetAddress())
 	db.SetCode(freezeregistry.GetAddress(), freezeregistry.GetCode(), tracing.CodeChangeUnspecified)
 	for i := range 100 {
-		db.SetState(freezeregistry.GetAddress(), freezeregistry.GetFrozenSlot(common.Address{0xf, byte(i)}), common.Hash{31: 1})
+		db.SetState(freezeregistry.GetAddress(), freezeregistry.GetFrozenPositionSlot(common.Address{0xf, byte(i)}), common.Hash{31: 1})
 	}
 
 	// A global sponsorship fund covers every sponsorship request, after all
