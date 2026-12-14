@@ -18,7 +18,7 @@ package gossip
 
 import (
 	"context"
-	stderrors "errors"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -36,7 +36,6 @@ import (
 	notify "github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/pkg/errors"
 
 	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/evmcore"
@@ -210,11 +209,11 @@ func decodeShortEventID(s []string) (idx.Epoch, idx.Lamport, []byte, error) {
 	}
 	epoch, err := strconv.ParseUint(s[0], 10, 32)
 	if err != nil {
-		return 0, 0, nil, errors.Wrap(err, "short hash parsing error (lamport)")
+		return 0, 0, nil, fmt.Errorf("short hash parsing error (lamport): %w", err)
 	}
 	lamport, err := strconv.ParseUint(s[1], 10, 32)
 	if err != nil {
-		return 0, 0, nil, errors.Wrap(err, "short hash parsing error (lamport)")
+		return 0, 0, nil, fmt.Errorf("short hash parsing error (lamport): %w", err)
 	}
 	return idx.Epoch(epoch), idx.Lamport(lamport), common.FromHex(s[2]), nil
 }
@@ -226,7 +225,7 @@ func (b *EthAPIBackend) GetFullEventID(shortEventID string) (hash.Event, error) 
 		// it's a full hash
 		eventHash, err := hexutil.Decode(shortEventID)
 		if err != nil {
-			return hash.Event{}, errors.Wrap(err, "full hash parsing error")
+			return hash.Event{}, fmt.Errorf("full hash parsing error: %w", err)
 		}
 		return hash.Event(hash.BytesToHash(eventHash)), nil
 	}
@@ -264,7 +263,7 @@ func (b *EthAPIBackend) GetEvent(ctx context.Context, shortEventID string) (*int
 	return b.svc.store.GetEvent(id), nil
 }
 
-var errHeadsUnavailable = stderrors.New("heads are not available")
+var errHeadsUnavailable = errors.New("heads are not available")
 
 // GetHeads returns IDs of all the epoch events with no descendants.
 // Heads are only kept for the open epoch, selected as pending or by its
@@ -666,7 +665,7 @@ func (b *EthAPIBackend) AddTransactions(
 	if b.svc.txpool == nil {
 		return fmt.Errorf("no transaction pool available to add transactions")
 	}
-	return stderrors.Join(b.svc.txpool.AddLocals(txs)...)
+	return errors.Join(b.svc.txpool.AddLocals(txs)...)
 }
 
 func (b *EthAPIBackend) proposeTransactionsInternal(

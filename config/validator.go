@@ -17,9 +17,9 @@
 package config
 
 import (
+	"errors"
 	"github.com/0xsoniclabs/sonic/config/flags"
 	emitter_config "github.com/0xsoniclabs/sonic/gossip/emitter/config"
-	"github.com/pkg/errors"
 	cli "gopkg.in/urfave/cli.v1"
 
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
