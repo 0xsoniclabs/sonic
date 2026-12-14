@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
@@ -35,18 +36,65 @@ import (
 // The client reads the registry's storage directly, so this pins the slots it
 // computes to the layout of the compiled contract behind the proxy.
 func TestRegistry_SlotsMatchContractLayoutBehindProxy(t *testing.T) {
-	r := newRegistryBehindProxy(t)
+	tests := map[string]struct {
+		lengthSlot   common.Hash
+		entrySlot    func(uint64) common.Hash
+		positionSlot func(common.Address) common.Hash
+	}{
+		"setFrozen":   {lengthSlot: GetFrozenListLengthSlot(), entrySlot: GetFrozenListEntrySlot, positionSlot: GetFrozenSlot},
+		"setOptedOut": {lengthSlot: GetOptedOutListLengthSlot(), entrySlot: GetOptedOutListEntrySlot, positionSlot: GetOptedOutSlot},
+	}
+	for method, test := range tests {
+		t.Run(method, func(t *testing.T) {
+			r := newRegistryBehindProxy(t)
+			a, b := common.Address{0: 0xa, 19: 0xb}, common.Address{0xc}
+			r.call(method, a, true)
+			r.call(method, b, true)
+			r.call(method, a, false) // moves b into a's place
+			for slot, value := range map[common.Hash]common.Hash{
+				test.lengthSlot:      {31: 1},
+				test.entrySlot(0):    common.BytesToHash(b[:]),
+				test.entrySlot(1):    {},
+				test.positionSlot(a): {},
+				test.positionSlot(b): {31: 1},
+			} {
+				require.Equal(t, value, r.db.GetState(GetAddress(), slot))
+				require.Equal(t, common.Hash{}, r.db.GetState(r.implementation, slot))
+			}
+		})
+	}
+}
 
-	addr := common.Address{0: 0xa, 19: 0xb}
-	for method, slot := range map[string]common.Hash{
-		"setFrozen":   GetFrozenSlot(addr),
-		"setOptedOut": GetOptedOutSlot(addr),
+// The client keeps the loaded sets while the revision is unchanged, also across
+// states that never become part of the chain, so it must change with every
+// change to the sets, differently for different changes, and only then.
+func TestRegistry_RevisionHashesEveryChangeIntoThePreviousRevision(t *testing.T) {
+	r := newRegistryBehindProxy(t)
+	a, b := common.Address{0xa}, common.Address{0xb}
+	revision := common.Hash{}
+	for _, change := range []struct {
+		method  string
+		set     string
+		addr    common.Address
+		value   bool
+		changes bool
+	}{
+		{"setFrozen", "frozen", a, true, true},
+		{"setFrozen", "frozen", a, true, false},
+		{"setOptedOut", "optedOut", a, true, true},
+		{"setFrozen", "frozen", b, false, false},
+		{"setFrozen", "frozen", a, false, true},
 	} {
-		r.call(method, addr, true)
-		require.NotEqual(t, common.Hash{}, r.db.GetState(GetAddress(), slot), method)
-		require.Equal(t, common.Hash{}, r.db.GetState(r.implementation, slot), method)
-		r.call(method, addr, false)
-		require.Equal(t, common.Hash{}, r.db.GetState(GetAddress(), slot), method)
+		r.call(change.method, change.addr, change.value)
+		if change.changes {
+			added := []byte{0}
+			if change.value {
+				added[0] = 1
+			}
+			revision = crypto.Keccak256Hash(revision[:], common.RightPadBytes([]byte(change.set), 32), added, change.addr[:])
+		}
+		require.Equal(t, revision, r.db.GetState(GetAddress(), GetRevisionSlot()))
+		require.Equal(t, common.Hash{}, r.db.GetState(r.implementation, GetRevisionSlot()))
 	}
 }
 
