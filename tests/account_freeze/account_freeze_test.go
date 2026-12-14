@@ -1282,7 +1282,7 @@ func TestAccountFreeze_RPCAppliesTheFreezeOnlyWhileEnabled(t *testing.T) {
 	overrides := map[string]any{
 		freeze_registry.GetAddress().Hex(): map[string]any{
 			"nonce":     "0x1", // keeps the registry from being empty while the feature is disabled
-			"stateDiff": map[string]any{freeze_registry.GetFrozenSlot(frozen).Hex(): common.BytesToHash([]byte{1}).Hex()},
+			"stateDiff": map[string]any{freeze_registry.GetFrozenPositionSlot(frozen).Hex(): common.BytesToHash([]byte{1}).Hex()},
 		},
 		sender.Hex(): map[string]any{"balance": oneS},
 		frozen.Hex(): map[string]any{"balance": oneS},

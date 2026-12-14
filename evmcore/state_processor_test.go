@@ -138,7 +138,7 @@ func TestProcess_ReportsReceiptsOfProcessedTransactions(t *testing.T) {
 			gasLimit := uint64(blockGasLimit)
 			usedGas := new(uint64)
 
-			summary := process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, usedGas, 0, onLog, math.MaxUint64)
+			summary := process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, usedGas, 0, onLog, math.MaxUint64)
 			processed := summary.ProcessedTransactions
 
 			// Receipts should be set accordingly.
@@ -243,7 +243,7 @@ func TestProcess_DetectsTransactionThatCanNotBeConvertedIntoAMessage(t *testing.
 			gasLimit := uint64(math.MaxUint64)
 			usedGas := new(uint64)
 
-			summary := process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, usedGas, 0, nil, math.MaxUint64)
+			summary := process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, usedGas, 0, nil, math.MaxUint64)
 			processed := summary.ProcessedTransactions
 
 			require.Len(processed, len(transactions))
@@ -318,7 +318,7 @@ func TestProcess_TracksParentBlockHashIfPragueIsEnabled(t *testing.T) {
 				vmConfig := vm.Config{}
 				gasLimit := uint64(math.MaxUint64)
 				usedGas := new(uint64)
-				processed := process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, usedGas, 0, nil, math.MaxUint64).ProcessedTransactions
+				processed := process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, usedGas, 0, nil, math.MaxUint64).ProcessedTransactions
 				require.Empty(processed)
 			})
 		}
@@ -377,7 +377,7 @@ func TestProcess_FailingTransactionAreSkippedButTheBlockIsNotTerminated(t *testi
 	// Process the block
 	gasLimit := uint64(math.MaxUint64)
 	usedGas := new(uint64)
-	processed := processor.Process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, gasLimit, usedGas, 0, nil, math.MaxUint64).ProcessedTransactions
+	processed := processor.Process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, gasLimit, usedGas, 0, nil, math.MaxUint64).ProcessedTransactions
 
 	require.Len(t, processed, 2)
 	require.Equal(t, processed[0].Transaction, block.Transactions[0])
@@ -422,7 +422,7 @@ func TestProcess_OversizedInitCodeTakesGasFromThePoolBeforeCanto(t *testing.T) {
 
 			// The pool only holds the creation's gas limit, so the call fits only if
 			// the skipped creation did not take it.
-			processed := processor.Process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vmConfig, creationGas, new(uint64), 0, nil, math.MaxUint64).ProcessedTransactions
+			processed := processor.Process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vmConfig, creationGas, new(uint64), 0, nil, math.MaxUint64).ProcessedTransactions
 			require.Len(processed, 2)
 			require.Nil(processed[0].Receipt)
 			require.Equal(test.callIncluded, processed[1].Receipt != nil)
@@ -500,7 +500,7 @@ func TestProcess_EnforcesGasLimitBySkippingExcessiveTransactions(t *testing.T) {
 					require := require.New(t)
 					usedGas := uint64(1_000_000)
 					gasLimit := test.gasLimit
-					processed := process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, &usedGas, 0, nil, math.MaxUint64).ProcessedTransactions
+					processed := process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vmConfig, gasLimit, &usedGas, 0, nil, math.MaxUint64).ProcessedTransactions
 					require.Len(processed, 3)
 
 					for i, tx := range transactions {
@@ -526,7 +526,7 @@ func TestProcess_UsesDifficultyOfOne(t *testing.T) {
 	state, block := createScenarioWithTxCheckingDifficulty(ctrl, big.NewInt(1))
 
 	// Check that the difficulty of 1 is used.
-	results := processor.Process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64, new(uint64), 0, nil, math.MaxUint64).ProcessedTransactions
+	results := processor.Process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64, new(uint64), 0, nil, math.MaxUint64).ProcessedTransactions
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].Receipt)
 	require.Equal(t, types.ReceiptStatusSuccessful, results[0].Receipt.Status)
@@ -534,7 +534,7 @@ func TestProcess_UsesDifficultyOfOne(t *testing.T) {
 	// Check that an unexpected difficulty causes a revert.
 	wrongDifficulty := big.NewInt(2)
 	state, block = createScenarioWithTxCheckingDifficulty(ctrl, wrongDifficulty)
-	results = processor.Process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64, new(uint64), 0, nil, math.MaxUint64).ProcessedTransactions
+	results = processor.Process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64, new(uint64), 0, nil, math.MaxUint64).ProcessedTransactions
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].Receipt)
 	require.Equal(t, types.ReceiptStatusFailed, results[0].Receipt.Status)
@@ -577,7 +577,7 @@ func TestProcessWithDifficulty_UsesProvidedDifficulty(t *testing.T) {
 
 			state, block := createScenarioWithTxCheckingDifficulty(ctrl, difficulty)
 			results := processor.ProcessWithDifficulty(
-				block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64,
+				block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64,
 				new(uint64), 0, nil, difficulty, math.MaxUint64,
 			).ProcessedTransactions
 			require.Len(t, results, 1)
@@ -721,7 +721,7 @@ func TestProcessWithDifficulty_onNewLog_CollectsLogsAccordingToLogsProduced(t *t
 			summary := processor.ProcessWithDifficulty(
 				block,
 				stateDb,
-				freeze.NewRegistryChecker(opera.Upgrades{}, nil),
+				freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil),
 				vm.Config{},
 				math.MaxUint64,
 				new(uint64),
@@ -795,7 +795,7 @@ func TestProcessWithDifficulty_onNewLog_ReportsLogsInOrder(t *testing.T) {
 	summary := processor.ProcessWithDifficulty(
 		block,
 		stateDb,
-		freeze.NewRegistryChecker(opera.Upgrades{}, nil),
+		freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil),
 		vm.Config{},
 		math.MaxUint64,
 		new(uint64),
@@ -848,7 +848,7 @@ func TestProcessWithDifficulty_onNewLog_SkipsCallbackWhenNil(t *testing.T) {
 		summary := processor.ProcessWithDifficulty(
 			block,
 			stateDb,
-			freeze.NewRegistryChecker(opera.Upgrades{}, nil),
+			freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil),
 			vm.Config{},
 			math.MaxUint64,
 			new(uint64),
@@ -928,7 +928,7 @@ func TestProcessWithDifficulty_onNewLog_DoesNotLogRolledBackTransactions(t *test
 	summary := processor.ProcessWithDifficulty(
 		block,
 		stateDb,
-		freeze.NewRegistryChecker(opera.Upgrades{}, nil),
+		freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil),
 		vm.Config{},
 		math.MaxUint64,
 		new(uint64),
@@ -1031,7 +1031,7 @@ func TestProcessWithDifficulty_ForwardsTimeToBundleProcessing(t *testing.T) {
 	}
 
 	summary := processor.ProcessWithDifficulty(
-		block, stateDb, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64,
+		block, stateDb, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64,
 		new(uint64), 0, nil, big.NewInt(1), math.MaxUint64,
 	)
 
@@ -1097,7 +1097,7 @@ func TestProcess_ForwardsCorrectIndexToTransactionProcessor(t *testing.T) {
 			}
 
 			// run the block on the processor with the desired initial offset
-			processor.Process(block, state, freeze.NewRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64, new(uint64), offset, nil, math.MaxUint64)
+			processor.Process(block, state, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil), vm.Config{}, math.MaxUint64, new(uint64), offset, nil, math.MaxUint64)
 		})
 	}
 }
@@ -1162,7 +1162,7 @@ func TestApplyTransaction_InternalTransactionsSkipBaseFeeCharges(t *testing.T) {
 			// this is not relevant. We just want to check if the base fee
 			// configuration flag is updated to match whether the transaction
 			// is internal.
-			_, _, err := applyTransaction(msg, gp, state, nil, tx, nil, evm, opera.Upgrades{}, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+			_, _, err := applyTransaction(msg, gp, state, nil, tx, nil, evm, opera.Upgrades{}, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 			if err == nil {
 				t.Errorf("expected transaction to fail")
 			}
@@ -1179,7 +1179,7 @@ func TestApplyTransaction_FailsForTransactionWithMissingGasPrice(t *testing.T) {
 	stateDb := state.NewMockStateDB(ctrl)
 	stateDb.EXPECT().EndTransaction()
 
-	_, _, err := applyTransaction(&core.Message{}, nil, stateDb, nil, nil, nil, nil, opera.Upgrades{}, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+	_, _, err := applyTransaction(&core.Message{}, nil, stateDb, nil, nil, nil, nil, opera.Upgrades{}, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 	require.ErrorContains(t, err, "failed to create EVM transaction context")
 }
 
@@ -1237,7 +1237,7 @@ func TestApplyTransaction_ApplyMessageError_RevertsSnapshotIfPrague(t *testing.T
 			)
 
 			receipt, gasUsed, err :=
-				applyTransaction(msg, gp, state, blockNumber, types.NewTx(&types.LegacyTx{}), new(uint64), evm, opera.Upgrades{}, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+				applyTransaction(msg, gp, state, blockNumber, types.NewTx(&types.LegacyTx{}), new(uint64), evm, opera.Upgrades{}, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 			require.ErrorContains(t, err, "max initcode size exceeded")
 			require.Nil(t, receipt)
 			require.Equal(t, uint64(0), gasUsed)
@@ -1311,7 +1311,7 @@ func TestApplyTransaction_SkippedTransaction_ChargesGasPoolOnlyAfterBalanceCheck
 			}
 			state.EXPECT().EndTransaction()
 
-			_, _, err := applyTransaction(msg, gp, state, nil, types.NewTx(&types.LegacyTx{}), new(uint64), evm, test.upgrades, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+			_, _, err := applyTransaction(msg, gp, state, nil, types.NewTx(&types.LegacyTx{}), new(uint64), evm, test.upgrades, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 			require.ErrorIs(t, err, test.err)
 
 			want := test.pool
@@ -1432,7 +1432,7 @@ func TestApplyTransaction_SetsEffectiveGasPriceInReceipt(t *testing.T) {
 				GasLimit:  21_000,
 			}
 
-			receipt, _, err := applyTransaction(msg, gp, state, blockNum, tx, &usedGas, evm, opera.Upgrades{}, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+			receipt, _, err := applyTransaction(msg, gp, state, blockNum, tx, &usedGas, evm, opera.Upgrades{}, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 			require.NoError(err)
 
 			require.Equal(price.ToBig(), receipt.EffectiveGasPrice)
@@ -1490,7 +1490,7 @@ func TestApplyTransaction_CollectsLogsFromStateDbIntoReceipt(t *testing.T) {
 		Value:     uint256.NewInt(0),
 	}).SkipNonceCheck().SkipEOACheck().SkipGasLimitCapCheck()
 
-	receipt, _, err := applyTransaction(msg, gp, stateDb, big.NewInt(1), tx, &usedGas, evmInstance, opera.Upgrades{}, freeze.NewRegistryChecker(opera.Upgrades{}, nil))
+	receipt, _, err := applyTransaction(msg, gp, stateDb, big.NewInt(1), tx, &usedGas, evmInstance, opera.Upgrades{}, freeze.NewUncachedRegistryChecker(opera.Upgrades{}, nil))
 	require.NoError(t, err)
 	require.Equal(t, expectedLogs, receipt.Logs)
 }
@@ -3161,7 +3161,7 @@ func TestRunSponsoredTransaction_CoveredTransaction_ProcessesTwoTransactionsSucc
 		usedGas:       usedGas,
 		runner:        runner,
 		upgrades:      opera.Upgrades{GasSubsidies: true},
-		freezeChecker: freeze.NewRegistryChecker(opera.Upgrades{}, state),
+		freezeChecker: freeze.NewUncachedRegistryChecker(opera.Upgrades{}, state),
 	}
 
 	// --- start of actual test ---
@@ -3743,7 +3743,7 @@ func TestRunRegularTransaction_InternalTransactions_SkipsTransactionChecksTrue(t
 		usedGas:       usedGas,
 		runner:        runner,
 		upgrades:      opera.Upgrades{Brio: true},
-		freezeChecker: freeze.NewRegistryChecker(opera.Upgrades{}, state),
+		freezeChecker: freeze.NewUncachedRegistryChecker(opera.Upgrades{}, state),
 	}
 
 	// -- end of setup --
@@ -3870,7 +3870,7 @@ func TestRunRegularTransaction_RegularTransaction(t *testing.T) {
 				usedGas:       usedGas,
 				runner:        runner,
 				upgrades:      opera.Upgrades{Brio: true},
-				freezeChecker: freeze.NewRegistryChecker(opera.Upgrades{}, state),
+				freezeChecker: freeze.NewUncachedRegistryChecker(opera.Upgrades{}, state),
 			}
 
 			// -- end of setup --
@@ -4919,7 +4919,7 @@ func TestNewTransactionProcessorForBlock_ConfiguresTransactionProcessorWithValue
 			require.EqualValues(0, processor.usedGas)
 			require.NotNil(processor.vmEnvironment)
 			require.Equal(currentRules.Upgrades, processor.upgrades)
-			require.Equal(freeze.NewRegistryChecker(currentRules.Upgrades, state), processor.freezeChecker)
+			require.Equal(freeze.NewUncachedRegistryChecker(currentRules.Upgrades, state), processor.freezeChecker)
 		})
 	}
 }

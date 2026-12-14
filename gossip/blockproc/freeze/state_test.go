@@ -51,12 +51,12 @@ var (
 func newState(t *testing.T) (*StateDB, *state.StateDB) {
 	inner, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	require.NoError(t, err)
-	inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(frozenAccount), common.Hash{31: 1})
+	inner.SetState(registry.GetAddress(), registry.GetFrozenPositionSlot(frozenAccount), common.Hash{31: 1})
 	for _, account := range []common.Address{frozenAccount, unfrozenAccount} {
 		inner.SetBalance(account, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
 	}
 	inner.Finalise(params.Rules{})
-	return Wrap(inner, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, inner)), inner
+	return Wrap(inner, NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, inner)), inner
 }
 
 func TestStateDB_Snapshot_RecordsFrozenMove(t *testing.T) {
@@ -187,7 +187,7 @@ func TestStateDB_EVM_TracksFrozenMoves(t *testing.T) {
 			db, inner := newState(t)
 			caller := common.Address{0x3}
 			inner.SetBalance(caller, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
-			inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(newFrozen), common.Hash{31: 1})
+			inner.SetState(registry.GetAddress(), registry.GetFrozenPositionSlot(newFrozen), common.Hash{31: 1})
 			inner.Finalise(params.Rules{})
 			inner.SetBalance(newFrozen, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
 			inner.SetCode(frozenAccount, test.frozenCode, tracing.CodeChangeUnspecified)
@@ -234,10 +234,10 @@ func TestStateDB_EVM_TracksFrozenProxiesButNotTheirImplementations(t *testing.T)
 				t.Run(callName, func(t *testing.T) {
 					db, inner := newState(t)
 					if freeze.proxyFrozen {
-						inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(proxyAccount), common.Hash{31: 1})
+						inner.SetState(registry.GetAddress(), registry.GetFrozenPositionSlot(proxyAccount), common.Hash{31: 1})
 					}
 					if freeze.implementationFrozen {
-						inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(implementation), common.Hash{31: 1})
+						inner.SetState(registry.GetAddress(), registry.GetFrozenPositionSlot(implementation), common.Hash{31: 1})
 					}
 					inner.Finalise(params.Rules{})
 					inner.SetBalance(caller, uint256.NewInt(10), tracing.BalanceChangeUnspecified)
@@ -286,8 +286,8 @@ func TestStateDB_AddLog_TracksFrozenTokenMoves(t *testing.T) {
 func TestFrozenTokenMove_DescribesTokenEventsNamingFrozenAccounts(t *testing.T) {
 	db, inner := newState(t)
 	otherFrozen := common.Address{0x3}
-	inner.SetState(registry.GetAddress(), registry.GetOptedOutSlot(optedOutToken), common.Hash{31: 1})
-	inner.SetState(registry.GetAddress(), registry.GetFrozenSlot(otherFrozen), common.Hash{31: 1})
+	inner.SetState(registry.GetAddress(), registry.GetOptedOutPositionSlot(optedOutToken), common.Hash{31: 1})
+	inner.SetState(registry.GetAddress(), registry.GetFrozenPositionSlot(otherFrozen), common.Hash{31: 1})
 	inner.Finalise(params.Rules{})
 	topic := func(a common.Address) common.Hash { return common.BytesToHash(a.Bytes()) }
 	moveToken := frozenAccount.Hex() + " cannot move token " + token.Hex()
