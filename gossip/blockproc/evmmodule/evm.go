@@ -46,6 +46,9 @@ type EVMModule struct {
 	// overrideInterpreter, if not nil, replaces the interpreter factory of the VM
 	// configuration of the network rules.
 	overrideInterpreter vm.InterpreterFactory
+
+	// freezeChecker keeps the registry's sets across blocks.
+	freezeChecker freeze.CachedRegistryChecker
 }
 
 // New creates an EVM module for head state processing.
@@ -89,6 +92,7 @@ func (p *EVMModule) Start(
 	// Start block
 	statedb.BeginBlock(uint64(blockNumber))
 
+	p.freezeChecker.SetUpgrades(rules.Upgrades)
 	return &OperaEVMProcessor{
 		blockTime:           blockTime,
 		epoch:               epoch,
@@ -102,7 +106,7 @@ func (p *EVMModule) Start(
 		prevRandao:          prevrandao,
 		gasBaseFee:          baseFee,
 		processorFactory:    stateProcessorFactory{},
-		freezeChecker:       freeze.NewUncachedRegistryChecker(rules.Upgrades, statedb),
+		freezeChecker:       &p.freezeChecker,
 		metrics:             metrics,
 		forReplay:           p.forReplay,
 		overrideInterpreter: p.overrideInterpreter,

@@ -65,7 +65,7 @@ func (em *Emitter) createPayload(
 		event,
 		&em.proposalTracker,
 		sorted,
-		scheduler.NewScheduler(adapter),
+		scheduler.NewScheduler(adapter, &em.freezeChecker),
 		randaoMixer,
 		proposalSchedulingTimer,
 		proposalSchedulingTimeoutCounter,

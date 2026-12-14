@@ -23,6 +23,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities"
 	"github.com/0xsoniclabs/sonic/gossip/emitter/config"
 	"github.com/0xsoniclabs/sonic/gossip/emitter/originatedtxs"
@@ -232,7 +233,8 @@ func Test_Emitter_isValidBundleTx_AcceptsValidBundleIfBundlesAreEnabled(t *testi
 			bundleEvaluator := evmcore.NewMockBundleEvaluator(ctrl)
 			if bundlesEnabled {
 				// if bundles are enabled, it will be evaluated
-				bundleEvaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), tx).
+				sameChecker := gomock.Cond(func(c *freeze.CachedRegistryChecker) bool { return c == &emitter.freezeChecker })
+				bundleEvaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), tx, sameChecker).
 					Return(evmcore.BundleState{Executable: true})
 			}
 
@@ -320,7 +322,7 @@ func Test_Emitter_isValidBundleTx_RejectsAlreadyProcessedBundle(t *testing.T) {
 			bundleEvaluator := evmcore.NewMockBundleEvaluator(ctrl)
 			if !processed {
 				// if not processed already, it will be evaluated
-				bundleEvaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any()).
+				bundleEvaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					Return(evmcore.BundleState{Executable: true})
 			}
 
@@ -454,7 +456,7 @@ func Test_Emitter_evaluateBundleTx_ReturnsGasEfficiencyFromEvaluator(t *testing.
 			tx := bundle.NewBuilder().SetEarliest(50).SetRangeLength(100).WithSigner(signer).Build()
 
 			bundleEvaluator := evmcore.NewMockBundleEvaluator(ctrl)
-			bundleEvaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), tx).
+			bundleEvaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), tx, gomock.Any()).
 				Return(evmcore.BundleState{
 					Executable:    tc.executable,
 					GasEfficiency: tc.gasEfficiency,
