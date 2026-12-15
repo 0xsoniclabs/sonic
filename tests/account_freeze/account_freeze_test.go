@@ -691,6 +691,38 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 	})
 }
 
+func TestAccountFreeze_SingleProposerAppliesTheFreezeFromTheNextTransaction(t *testing.T) {
+	upgrades := opera.GetCantoUpgrades()
+	upgrades.AccountFreeze = true
+	upgrades.SingleProposerBlockFormation = true
+	net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
+		Upgrades: &upgrades,
+	})
+
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	reg, err := freeze_registry.NewRegistry(freeze_registry.GetAddress(), client)
+	require.NoError(t, err)
+
+	sender := tests.MakeAccountWithBalance(t, net, big.NewInt(1e18))
+	account := tests.NewAccount().Address()
+	// forced emission is not supported with a single proposer, so both go
+	// through the pool; one sender sends both, so the proposer schedules them
+	// in nonce order
+	freezing, err := reg.SetFrozen(unsentOpts(t, net, sender), account, true)
+	require.NoError(t, err)
+	payment := tests.CreateTransaction(t, net, &types.LegacyTx{Nonce: 1, To: &account, Value: big.NewInt(1), Gas: 21_000}, sender)
+
+	hashes, err := net.SendAllToPool(t.Context(), []*types.Transaction{freezing, payment})
+	require.NoError(t, err)
+	receipts, err := net.GetReceipts(hashes)
+	require.NoError(t, err)
+	require.Equal(t, receipts[0].BlockNumber, receipts[1].BlockNumber)
+	require.Equal(t, []uint64{types.ReceiptStatusSuccessful, types.ReceiptStatusFailed}, []uint64{receipts[0].Status, receipts[1].Status})
+}
+
 func TestAccountFreeze_BundledTransactions(t *testing.T) {
 	upgrades := opera.GetCantoUpgrades()
 	upgrades.AccountFreeze = true
