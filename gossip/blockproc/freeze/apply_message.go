@@ -85,6 +85,7 @@ func ApplyMessage(evm *vm.EVM, msg *core.Message, gp *core.GasPool, checker Chec
 	if !checker.IsEnabled() {
 		return core.ApplyMessage(evm, msg, gp)
 	}
+	checker.Load(evm.StateDB)
 
 	// the sender is frozen, so fail immediately
 	if checker.IsFrozen(msg.From) {

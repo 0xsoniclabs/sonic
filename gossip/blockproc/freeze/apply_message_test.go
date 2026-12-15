@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 const (
@@ -112,6 +113,18 @@ func revertWithCode(data []byte) []byte {
 func callCode(to common.Address) []byte {
 	code := append(common.FromHex("0x6000600060006000600173"), to.Bytes()...)
 	return append(code, 0x5a, 0xf1, 0x50) // GAS CALL POP
+}
+
+func TestApplyMessage_LoadsTheCheckerBeforeTheSenderCheck(t *testing.T) {
+	evm, statedb := newEVMWithFrozenAccounts(t)
+	checker := NewMockChecker(gomock.NewController(t))
+	gomock.InOrder(
+		checker.EXPECT().IsEnabled().Return(true),
+		checker.EXPECT().Load(statedb),
+		checker.EXPECT().IsFrozen(sender).Return(true),
+	)
+	_, err := ApplyMessage(evm, &core.Message{From: sender}, core.NewGasPool(gasLimit), checker)
+	require.ErrorIs(t, err, ErrFrozenAccount)
 }
 
 func TestApplyMessage_RejectsFrozenSenders(t *testing.T) {

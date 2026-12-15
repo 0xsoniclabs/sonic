@@ -555,10 +555,11 @@ func TestProcess_SkipsSendersFrozenByGivenChecker(t *testing.T) {
 	for name, process := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
+			stateDb := state.NewMockStateDB(ctrl)
 			checker := freeze.NewMockChecker(ctrl)
 			checker.EXPECT().IsEnabled().Return(true)
+			checker.EXPECT().Load(stateDb)
 			checker.EXPECT().IsFrozen(crypto.PubkeyToAddress(key.PublicKey)).Return(true)
-			stateDb := state.NewMockStateDB(ctrl)
 			stateDb.EXPECT().SetTxContext(tx.Hash(), 0, uint32(1))
 			stateDb.EXPECT().EndTransaction()
 
@@ -1115,10 +1116,11 @@ func TestApplyTransactionWithEVM_RejectsFrozenSendersOnlyWhileTheFreezeIsEnabled
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			sender := common.Address{1}
+			stateDb := state.NewMockStateDB(ctrl)
 			checker := freeze.NewMockChecker(ctrl)
 			checker.EXPECT().IsEnabled().Return(test.enabled)
+			checker.EXPECT().Load(stateDb).Times(test.frozenChecks)
 			checker.EXPECT().IsFrozen(sender).Return(true).Times(test.frozenChecks)
-			stateDb := state.NewMockStateDB(ctrl)
 			stateDb.EXPECT().GetNonce(sender).Return(uint64(1)).Times(test.nonceReads)
 			stateDb.EXPECT().EndTransaction()
 			evm := vm.NewEVM(vm.BlockContext{BlockNumber: big.NewInt(1)}, stateDb, &params.ChainConfig{}, vm.Config{})
@@ -1339,6 +1341,7 @@ func TestApplyTransaction_FrozenSender_LeavesStateAndGasPoolUnchanged(t *testing
 			)
 			checker := freeze.NewMockChecker(ctrl)
 			checker.EXPECT().IsEnabled().Return(true)
+			checker.EXPECT().Load(stateDb)
 			checker.EXPECT().IsFrozen(common.Address{1}).Return(true)
 			blockNumber := big.NewInt(100)
 			evm := vm.NewEVM(vm.BlockContext{BlockNumber: blockNumber, Time: 100}, stateDb, &params.ChainConfig{
@@ -3962,6 +3965,7 @@ func TestEvm_RunTransaction_AccountFreeze_SkipsTransactionsOfFrozenSenders(t *te
 				any := gomock.Any()
 				checker := freeze.NewMockChecker(ctrl)
 				checker.EXPECT().IsEnabled().Return(true)
+				checker.EXPECT().Load(state)
 				checker.EXPECT().IsFrozen(sender).Return(frozen)
 				state.EXPECT().SetTxContext(any, any, any)
 				state.EXPECT().EndTransaction()
