@@ -19,6 +19,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/p2p/enode"
 )
 
 func TestBootstrapNodes_AreValid(t *testing.T) {
@@ -44,6 +46,9 @@ func TestBootstrapNodes_AreValid(t *testing.T) {
 					}
 					if !strings.Contains(modified, fakeIp) {
 						t.Fatalf("failed to insert IP in URL %q", modified)
+					}
+					if _, err := enode.Parse(enode.ValidSchemes, modified); err != nil {
+						t.Fatalf("invalid enode URL %q: %v", modified, err)
 					}
 				})
 			}
