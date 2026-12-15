@@ -56,6 +56,7 @@ var (
 	)
 
 	unsupportedForks = map[string]struct{}{
+		"Amsterdam":         {},
 		"ConstantinopleFix": {},
 		"Constantinople":    {},
 		"Byzantium":         {},
