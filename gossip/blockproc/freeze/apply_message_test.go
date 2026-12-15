@@ -89,12 +89,12 @@ func apply(t *testing.T, evm *vm.EVM, from common.Address, to *common.Address, v
 // payCode is a contract that calls `to` with 1 wei, ignores whether the call
 // succeeded, and then stores 1 in slot 0.
 func payCode(to common.Address) []byte {
-	return append(callCode(to), 0x60, 0x01, 0x60, 0x00, 0x55, 0x00)
+	return append(callCode(to, 1), 0x60, 0x01, 0x60, 0x00, 0x55, 0x00)
 }
 
 // revertCode is like payCode but reverts instead of storing.
 func revertCode(to common.Address) []byte {
-	return append(callCode(to), 0x60, 0x00, 0x60, 0x00, 0xfd)
+	return append(callCode(to, 1), 0x60, 0x00, 0x60, 0x00, 0xfd)
 }
 
 // revertWithCode reverts with data, which must be shorter than 256 bytes.
@@ -108,11 +108,22 @@ func revertWithCode(data []byte) []byte {
 	return append(code, 0x60, byte(len(data)), 0x60, 0x00, 0xfd) // PUSH1 len PUSH1 0 REVERT
 }
 
-// callCode calls `to` with 1 wei with all gas and ignores whether the call
+// callCode calls `to` with value wei with all gas and ignores whether the call
 // succeeded.
-func callCode(to common.Address) []byte {
-	code := append(common.FromHex("0x6000600060006000600173"), to.Bytes()...)
+func callCode(to common.Address, value byte) []byte {
+	code := slices.Concat(common.FromHex("0x600060006000600060"), []byte{value, 0x73}, to.Bytes())
 	return append(code, 0x5a, 0xf1, 0x50) // GAS CALL POP
+}
+
+// selfdestructCode selfdestructs, paying its balance to beneficiary.
+func selfdestructCode(beneficiary common.Address) []byte {
+	return append(append([]byte{0x73}, beneficiary.Bytes()...), 0xff) // PUSH20 SELFDESTRUCT
+}
+
+// transferLogCode emits an ERC-20 Transfer event from `from` to `to`:
+// LOG3(0, 0, Transfer, from, to) STOP.
+func transferLogCode(from, to common.Address) []byte {
+	return slices.Concat([]byte{0x73}, to.Bytes(), []byte{0x73}, from.Bytes(), []byte{0x7f}, transferTopic.Bytes(), []byte{0x60, 0x00, 0x60, 0x00, 0xa3, 0x00})
 }
 
 func TestApplyMessage_LoadsTheCheckerBeforeTheSenderCheck(t *testing.T) {
@@ -204,15 +215,50 @@ func TestApplyMessage_RestoresTheStateDBAndTracerOfTheEVM(t *testing.T) {
 	}
 }
 
+func TestApplyMessage_FailsTheWholeTransactionNotJustTheCall(t *testing.T) {
+	other, caller, callee := common.Address{0x2}, common.Address{0x3}, common.Address{0x4}
+	created := crypto.CreateAddress(caller, 0)
+	createWithValue := []byte{0x60, 0x00, 0x60, 0x00, 0x60, 0x01, 0xf0, 0x50} // CREATE(1, 0, 0) POP
+	tests := map[string]struct {
+		call       []byte // the caller's code before it stores 1 in slot 0
+		calleeCode []byte
+		frozen     []common.Address // in addition to frozenAccount
+	}{
+		"value to a frozen contract":         {call: callCode(callee, 1), calleeCode: []byte{0x00}, frozen: []common.Address{callee}},
+		"value from a frozen contract":       {call: callCode(callee, 0), calleeCode: callCode(other, 1), frozen: []common.Address{callee}},
+		"payment to a frozen account":        {call: callCode(callee, 0), calleeCode: callCode(frozenAccount, 1)},
+		"selfdestruct to a frozen account":   {call: callCode(callee, 0), calleeCode: selfdestructCode(frozenAccount)},
+		"token transfer to a frozen account": {call: callCode(callee, 0), calleeCode: transferLogCode(callee, frozenAccount)},
+		"creation at a frozen address":       {call: createWithValue, frozen: []common.Address{created}},
+	}
+	modes := map[string]struct {
+		accountFreeze bool
+		expectErr     error
+		expectStored  common.Hash // what the caller stored after the call
+	}{
+		"without the freeze": {expectStored: common.Hash{31: 1}},
+		"with the freeze":    {accountFreeze: true, expectErr: vm.ErrExecutionReverted},
+	}
+	for name, test := range tests {
+		for modeName, mode := range modes {
+			t.Run(name+"/"+modeName, func(t *testing.T) {
+				evm, statedb := newEVMWithFrozenAccounts(t, test.frozen...)
+				statedb.AddBalance(caller, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+				statedb.SetCode(caller, slices.Concat(test.call, []byte{0x60, 0x01, 0x60, 0x00, 0x55}), tracing.CodeChangeUnspecified)
+				statedb.AddBalance(callee, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+				statedb.SetCode(callee, test.calleeCode, tracing.CodeChangeUnspecified)
+
+				result := apply(t, evm, sender, &caller, 0, mode.accountFreeze)
+				require.Equal(t, mode.expectErr, result.Err)
+				require.Equal(t, mode.accountFreeze, IsFrozenRevert(result))
+				require.Equal(t, mode.expectStored, statedb.GetState(caller, common.Hash{}))
+			})
+		}
+	}
+}
+
 func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
 	other, created := common.Address{0x2}, crypto.CreateAddress(sender, 0)
-	selfdestructTo := func(beneficiary common.Address) []byte {
-		return append(append([]byte{0x73}, beneficiary.Bytes()...), 0xff) // PUSH20 SELFDESTRUCT
-	}
-	// LOG3(0, 0, Transfer, from, to) STOP
-	transferLog := func(from, to common.Address) []byte {
-		return slices.Concat([]byte{0x73}, to.Bytes(), []byte{0x73}, from.Bytes(), []byte{0x7f}, transferTopic.Bytes(), []byte{0x60, 0x00, 0x60, 0x00, 0xa3, 0x00})
-	}
 	// SSTORE(1, 1) SSTORE(1, 0), then the payment
 	refundThenPay := append([]byte{0x60, 0x01, 0x60, 0x01, 0x55, 0x60, 0x00, 0x60, 0x01, 0x55}, payCode(frozenAccount)...)
 	tests := map[string]struct {
@@ -225,11 +271,11 @@ func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
 		"value to frozen":               {to: &frozenAccount, value: 1, expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
 		"value from frozen":             {to: &frozenAccount, code: payCode(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
 		"creation at frozen":            {to: nil, value: 1, expectReason: tracing.NonceChangeContractCreator, expectMove: created.Hex() + " cannot move S"},
-		"selfdestruct to frozen":        {to: &other, code: selfdestructTo(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"selfdestruct from frozen":      {to: &frozenAccount, code: selfdestructTo(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"selfdestruct to frozen":        {to: &other, code: selfdestructCode(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
+		"selfdestruct from frozen":      {to: &frozenAccount, code: selfdestructCode(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
 		"contract ignoring the failure": {to: &other, code: payCode(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"token transfer to frozen":      {to: &other, code: transferLog(other, frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
-		"token transfer from frozen":    {to: &other, code: transferLog(frozenAccount, other), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
+		"token transfer to frozen":      {to: &other, code: transferLogCode(other, frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
+		"token transfer from frozen":    {to: &other, code: transferLogCode(frozenAccount, other), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
 		"refund before the move":        {to: &other, code: refundThenPay, expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
 	}
 	for name, test := range tests {
