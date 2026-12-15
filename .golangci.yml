@@ -17,6 +17,7 @@
 version: "2"
 linters:
   enable:
+    - depguard
     - errcheck
     - govet
     - ineffassign
@@ -25,6 +26,12 @@ linters:
     - unused
 
   settings:
+    depguard:
+      rules:
+        main:
+          deny:
+            - pkg: "github.com/pkg/errors"
+              desc: "use the standard errors package and fmt.Errorf with %w"
     staticcheck:
       checks:
         - "all"
