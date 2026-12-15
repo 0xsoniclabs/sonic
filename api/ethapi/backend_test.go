@@ -88,7 +88,7 @@ func TestGetExecutionRules_RetrievesUpgradesVmConfigAndFreezeCheckerFromRules(t 
 			require.Equal(t, fmt.Sprintf("%+v", opera.GetVmConfig(rules)), fmt.Sprintf("%+v", got.vmConfig))
 
 			stateDb := state.NewMockStateDB(ctrl)
-			require.Equal(t, freeze.NewRegistryChecker(rules.Upgrades, stateDb), got.freezeChecker(stateDb))
+			require.Equal(t, freeze.NewUncachedRegistryChecker(rules.Upgrades, stateDb), got.freezeChecker(stateDb))
 		})
 	}
 }

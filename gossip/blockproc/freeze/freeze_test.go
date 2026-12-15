@@ -53,9 +53,9 @@ func (s registryState) GetStateAndCommittedState(addr common.Address, key common
 // allFeatures enables every upgrade a system contract is deployed with.
 var allFeatures = opera.Upgrades{Allegro: true, GasSubsidies: true, TransactionPriorities: true, AccountFreeze: true}
 
-func TestRegistryChecker_DisabledReportsNothing(t *testing.T) {
+func TestUncachedRegistryChecker_DisabledReportsNothing(t *testing.T) {
 	account := common.Address{0xf}
-	db := registryState{registry.GetFrozenSlot(account): {31: 1}, registry.GetOptedOutSlot(account): {31: 1}}
+	db := registryState{registry.GetFrozenPositionSlot(account): {31: 1}, registry.GetOptedOutPositionSlot(account): {31: 1}}
 	tests := map[string]struct {
 		enabled bool
 	}{
@@ -64,7 +64,7 @@ func TestRegistryChecker_DisabledReportsNothing(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			checker := NewRegistryChecker(opera.Upgrades{AccountFreeze: test.enabled}, db)
+			checker := NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: test.enabled}, db)
 			require.Equal(t, test.enabled, checker.IsEnabled())
 			require.Equal(t, test.enabled, checker.IsFrozen(account))
 			require.Equal(t, test.enabled, checker.IsOptedOut(account))
@@ -72,14 +72,14 @@ func TestRegistryChecker_DisabledReportsNothing(t *testing.T) {
 	}
 }
 
-func TestRegistryChecker_IsFrozen_ReadsRegistry(t *testing.T) {
+func TestUncachedRegistryChecker_IsFrozen_ReadsRegistry(t *testing.T) {
 	frozen, other := common.Address{0xf}, common.Address{0xa}
-	db := registryState{registry.GetFrozenSlot(frozen): {31: 1}}
-	require.True(t, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsFrozen(frozen))
-	require.False(t, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsFrozen(other))
+	db := registryState{registry.GetFrozenPositionSlot(frozen): {31: 1}}
+	require.True(t, NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsFrozen(frozen))
+	require.False(t, NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsFrozen(other))
 }
 
-func TestRegistryChecker_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContracts(t *testing.T) {
+func TestUncachedRegistryChecker_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContracts(t *testing.T) {
 	for _, addr := range []common.Address{
 		{},
 		params.SystemAddress,
@@ -93,45 +93,45 @@ func TestRegistryChecker_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContra
 		netinit.ContractAddress,
 		params.HistoryStorageAddress,
 	} {
-		db := registryState{registry.GetFrozenSlot(addr): common.Hash{31: 1}}
-		require.False(t, NewRegistryChecker(allFeatures, db).IsFrozen(addr), "%v", addr)
+		db := registryState{registry.GetFrozenPositionSlot(addr): common.Hash{31: 1}}
+		require.False(t, NewUncachedRegistryChecker(allFeatures, db).IsFrozen(addr), "%v", addr)
 	}
 }
 
-func TestRegistryChecker_IsFrozen_FreezesSystemContractsWithoutTheirUpgrade(t *testing.T) {
+func TestUncachedRegistryChecker_IsFrozen_FreezesSystemContractsWithoutTheirUpgrade(t *testing.T) {
 	for _, addr := range []common.Address{
 		params.HistoryStorageAddress,
 		subsidies.GetAddress(),
 		priorities.GetAddress(),
 	} {
-		db := registryState{registry.GetFrozenSlot(addr): common.Hash{31: 1}}
-		require.True(t, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsFrozen(addr))
+		db := registryState{registry.GetFrozenPositionSlot(addr): common.Hash{31: 1}}
+		require.True(t, NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsFrozen(addr))
 	}
 }
 
-func TestRegistryChecker_IsFrozen_FreezesRegistryImplementations(t *testing.T) {
+func TestUncachedRegistryChecker_IsFrozen_FreezesRegistryImplementations(t *testing.T) {
 	for _, addr := range []common.Address{
 		subsidies.GetImplementationAddress(),
 		priorities.GetImplementationAddress(),
 		registry.GetImplementationAddress(),
 	} {
-		db := registryState{registry.GetFrozenSlot(addr): common.Hash{31: 1}}
-		require.True(t, NewRegistryChecker(allFeatures, db).IsFrozen(addr))
+		db := registryState{registry.GetFrozenPositionSlot(addr): common.Hash{31: 1}}
+		require.True(t, NewUncachedRegistryChecker(allFeatures, db).IsFrozen(addr))
 	}
 }
 
-func TestRegistryChecker_IsOptedOut_ReadsRegistry(t *testing.T) {
+func TestUncachedRegistryChecker_IsOptedOut_ReadsRegistry(t *testing.T) {
 	token, other := common.Address{0x71}, common.Address{0x70}
-	db := registryState{registry.GetOptedOutSlot(token): {31: 1}}
-	require.True(t, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsOptedOut(token))
-	require.False(t, NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsOptedOut(other))
+	db := registryState{registry.GetOptedOutPositionSlot(token): {31: 1}}
+	require.True(t, NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsOptedOut(token))
+	require.False(t, NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db).IsOptedOut(other))
 }
 
-func TestRegistryChecker_ReadsWhatTheRegistryContractCommitted(t *testing.T) {
+func TestUncachedRegistryChecker_ReadsWhatTheRegistryContractCommitted(t *testing.T) {
 	db, call := newRegistryBehindProxy(t)
 
 	account, token := common.Address{0xa}, common.Address{0x7}
-	checker := NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db)
+	checker := NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db)
 	call("setFrozen", account, true)
 	call("setOptedOut", token, true)
 	require.False(t, checker.IsFrozen(account))
@@ -153,7 +153,7 @@ func TestRegistryChecker_ReadsWhatTheRegistryContractCommitted(t *testing.T) {
 	require.False(t, checker.IsOptedOut(token))
 }
 
-func TestRegistryChecker_ReadsSlotValuesLikeTheRegistryContract(t *testing.T) {
+func TestUncachedRegistryChecker_ReadsSlotValuesLikeTheRegistryContract(t *testing.T) {
 	account := common.Address{0xa}
 	tests := map[string]common.Hash{
 		"empty":              {},
@@ -165,11 +165,11 @@ func TestRegistryChecker_ReadsSlotValuesLikeTheRegistryContract(t *testing.T) {
 	for name, value := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, call := newRegistryBehindProxy(t)
-			db.SetState(registry.GetAddress(), registry.GetFrozenSlot(account), value)
-			db.SetState(registry.GetAddress(), registry.GetOptedOutSlot(account), value)
+			db.SetState(registry.GetAddress(), registry.GetFrozenPositionSlot(account), value)
+			db.SetState(registry.GetAddress(), registry.GetOptedOutPositionSlot(account), value)
 			db.Finalise(params.Rules{})
 
-			checker := NewRegistryChecker(opera.Upgrades{AccountFreeze: true}, db)
+			checker := NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, db)
 			require.Equal(t, call("isFrozen", account)[0], checker.IsFrozen(account))
 			require.Equal(t, call("isOptedOut", account)[0], checker.IsOptedOut(account))
 		})

@@ -47,42 +47,43 @@ type StateReader interface {
 	GetStateAndCommittedState(common.Address, common.Hash) (common.Hash, common.Hash)
 }
 
-// RegistryChecker is a Checker reading the registry's storage slots from a
-// state as committed before the running transaction, so the transaction's own
-// writes to the registry do not apply to it. The zero address,
-// params.SystemAddress and the system contracts enabled by the upgrades are
-// never frozen, whatever the registry says, so that internal transactions and
-// system calls are never blocked.
-type RegistryChecker struct {
+// UncachedRegistryChecker is a Checker reading the registry's storage slots
+// from a state as committed before the running transaction, so the
+// transaction's own writes to the registry do not apply to it. The zero
+// address, params.SystemAddress and the system contracts enabled by the
+// upgrades are never frozen, whatever the registry says, so that internal
+// transactions and system calls are never blocked.
+type UncachedRegistryChecker struct {
 	upgrades opera.Upgrades
 	db       StateReader
 }
 
-// NewRegistryChecker creates a RegistryChecker reading the registry from db,
-// reporting nothing as frozen or opted out unless upgrades enable AccountFreeze.
-func NewRegistryChecker(upgrades opera.Upgrades, db StateReader) *RegistryChecker {
-	return &RegistryChecker{upgrades: upgrades, db: db}
+// NewUncachedRegistryChecker creates an UncachedRegistryChecker reading the
+// registry from db, reporting nothing as frozen or opted out unless upgrades
+// enable AccountFreeze.
+func NewUncachedRegistryChecker(upgrades opera.Upgrades, db StateReader) *UncachedRegistryChecker {
+	return &UncachedRegistryChecker{upgrades: upgrades, db: db}
 }
 
 // IsEnabled implements Checker.
-func (c *RegistryChecker) IsEnabled() bool {
+func (c *UncachedRegistryChecker) IsEnabled() bool {
 	return c.upgrades.AccountFreeze
 }
 
 // IsFrozen implements Checker.
-func (c *RegistryChecker) IsFrozen(account common.Address) bool {
+func (c *UncachedRegistryChecker) IsFrozen(account common.Address) bool {
 	if !c.IsEnabled() || account == (common.Address{}) || account == params.SystemAddress || systemcontracts.IsSystemContract(account, c.upgrades) {
 		return false
 	}
-	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenSlot(account))
+	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetFrozenPositionSlot(account))
 	return committed != (common.Hash{})
 }
 
 // IsOptedOut implements Checker.
-func (c *RegistryChecker) IsOptedOut(token common.Address) bool {
+func (c *UncachedRegistryChecker) IsOptedOut(token common.Address) bool {
 	if !c.IsEnabled() {
 		return false
 	}
-	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutSlot(token))
+	_, committed := c.db.GetStateAndCommittedState(registry.GetAddress(), registry.GetOptedOutPositionSlot(token))
 	return committed != (common.Hash{})
 }

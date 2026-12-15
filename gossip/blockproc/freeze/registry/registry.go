@@ -59,9 +59,9 @@ func GetFrozenListEntrySlot(i uint64) common.Hash {
 	return offset(frozenListStart, i)
 }
 
-// GetFrozenSlot returns the proxy storage slot of the position of account in
-// the frozen set, which is 0 unless account is frozen.
-func GetFrozenSlot(account common.Address) common.Hash {
+// GetFrozenPositionSlot returns the proxy storage slot of the position of
+// account in the frozen set, which is 0 unless account is frozen.
+func GetFrozenPositionSlot(account common.Address) common.Hash {
 	return mappingSlot(account, frozenPositions)
 }
 
@@ -77,9 +77,9 @@ func GetOptedOutListEntrySlot(i uint64) common.Hash {
 	return offset(optedOutListStart, i)
 }
 
-// GetOptedOutSlot returns the proxy storage slot of the position of token in
-// the opted-out set, which is 0 unless token is opted out.
-func GetOptedOutSlot(token common.Address) common.Hash {
+// GetOptedOutPositionSlot returns the proxy storage slot of the position of
+// token in the opted-out set, which is 0 unless token is opted out.
+func GetOptedOutPositionSlot(token common.Address) common.Hash {
 	return mappingSlot(token, optedOutPositions)
 }
 
