@@ -143,7 +143,11 @@ func TestTxPool_AccountFreeze_AppliesRegistryOnlyWhileEnabled(t *testing.T) {
 	frozen := crypto.PubkeyToAddress(key.PublicKey)
 	db := newTestTxPoolStateDb()
 	db.storage = map[common.Address]map[common.Hash]common.Hash{
-		freezeregistry.GetAddress(): {freezeregistry.GetFrozenPositionSlot(frozen): {31: 1}},
+		freezeregistry.GetAddress(): {
+			freezeregistry.GetFrozenListLengthSlot():     {31: 1},
+			freezeregistry.GetFrozenListEntrySlot(0):     common.BytesToHash(frozen.Bytes()),
+			freezeregistry.GetFrozenPositionSlot(frozen): {31: 1},
+		},
 	}
 	chain := accountFreezeTestBlockChain{NewTestBlockChain(db), new(atomic.Bool)}
 	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
@@ -168,7 +172,43 @@ func TestTxPool_AccountFreeze_ChecksWithTheCurrentUpgrades(t *testing.T) {
 	chain.accountFreeze.Store(true)
 	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
 	defer pool.Stop()
-	require.Equal(t, freeze.NewUncachedRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), pool.freezeCheckerFactory(db))
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	pool.freezeChecker.SetUpgrades(opera.Upgrades{Brio: true})
+	checker := pool.loadFreezeChecker(db)
+	require.Same(t, &pool.freezeChecker, checker)
+	require.Equal(t, freeze.NewCachedRegistryChecker(opera.Upgrades{GasSubsidies: true, AccountFreeze: true}, db), checker)
+}
+
+func TestTxPool_AccountFreeze_ChecksSendersWithTheSetsOfTheHeadState(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	sender := crypto.PubkeyToAddress(key.PublicKey)
+	head := newTestTxPoolStateDb()
+	head.storage = map[common.Address]map[common.Hash]common.Hash{
+		freezeregistry.GetAddress(): {freezeregistry.GetRevisionSlot(): {31: 1}},
+	}
+	trial := newTestTxPoolStateDb()
+	trial.storage = map[common.Address]map[common.Hash]common.Hash{
+		freezeregistry.GetAddress(): {
+			freezeregistry.GetRevisionSlot():         {31: 2},
+			freezeregistry.GetFrozenListLengthSlot(): {31: 1},
+			freezeregistry.GetFrozenListEntrySlot(0): common.BytesToHash(sender.Bytes()),
+		},
+	}
+	chain := accountFreezeTestBlockChain{NewTestBlockChain(head), new(atomic.Bool)}
+	chain.accountFreeze.Store(true)
+	pool, _ := setupTxPoolWithChain(params.TestChainConfig, chain)
+	defer pool.Stop()
+	testAddBalance(pool, sender, big.NewInt(1_000_000))
+
+	// a bundle's trial run left the sets of its own state, in which sender is
+	// frozen
+	pool.mu.Lock()
+	pool.freezeChecker.SetUpgrades(chain.CurrentRules().Upgrades)
+	pool.freezeChecker.Load(trial)
+	pool.mu.Unlock()
+	require.NoError(t, pool.AddLocal(transaction(0, 100_000, key)))
 }
 
 // setupAccountFreezeTxPool is setupTxPool with freeze status reported by checker.
@@ -181,7 +221,7 @@ func setupAccountFreezeTxPool(checker freeze.Checker) (*TxPool, *ecdsa.PrivateKe
 func setFreezeChecker(pool *TxPool, checker freeze.Checker) {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
-	pool.freezeCheckerFactory = func(state.StateDB) freeze.Checker { return checker }
+	pool.loadFreezeChecker = func(state.StateDB) freeze.Checker { return checker }
 }
 
 type accountFreezeTestBlockChain struct {

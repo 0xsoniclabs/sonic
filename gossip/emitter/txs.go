@@ -363,7 +363,7 @@ func (em *Emitter) isRunnableBundleTxInternal(
 
 	// Skip bundles that are not runnable in the current state.
 	adapter := &preCheckChainStateAdapter{external: em.world}
-	bundleState := evalBundle.GetBundleState(adapter, stateDb, tx)
+	bundleState := evalBundle.GetBundleState(adapter, stateDb, tx, &em.freezeChecker)
 
 	// Update the gas efficiency metric for the bundle.
 	if bundleState.GasEfficiency != nil {

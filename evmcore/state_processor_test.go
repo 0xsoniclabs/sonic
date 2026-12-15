@@ -4911,8 +4911,9 @@ func TestNewTransactionProcessorForBlock_ConfiguresTransactionProcessorWithValue
 			chain.EXPECT().GetCurrentNetworkRules().Return(currentRules).AnyTimes()
 
 			state := state.NewMockStateDB(ctrl)
+			checker := new(freeze.CachedRegistryChecker)
 
-			processor := NewTransactionProcessorForBlock(chain, state, block)
+			processor := NewTransactionProcessorForBlock(chain, state, block, checker)
 
 			require.Equal(block.Number, processor.blockNumber)
 			require.NotNil(processor.gp)
@@ -4923,9 +4924,25 @@ func TestNewTransactionProcessorForBlock_ConfiguresTransactionProcessorWithValue
 			require.EqualValues(0, processor.usedGas)
 			require.NotNil(processor.vmEnvironment)
 			require.Equal(currentRules.Upgrades, processor.upgrades)
-			require.Equal(freeze.NewUncachedRegistryChecker(currentRules.Upgrades, state), processor.freezeChecker)
+			require.Same(checker, processor.freezeChecker)
 		})
 	}
+}
+
+func TestNewTransactionProcessorForBlock_SetsTheCurrentUpgradesOnTheFreezeChecker(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	upgrades := opera.Upgrades{Berlin: true, AccountFreeze: true}
+	chain := NewMockChainState(ctrl)
+	chain.EXPECT().GetCurrentChainConfig().Return(&params.ChainConfig{ChainID: big.NewInt(1)})
+	chain.EXPECT().GetCurrentNetworkRules().Return(opera.Rules{Upgrades: upgrades}).AnyTimes()
+	checker := new(freeze.CachedRegistryChecker)
+	checker.SetUpgrades(opera.Upgrades{Brio: true})
+
+	NewTransactionProcessorForBlock(chain, state.NewMockStateDB(ctrl), &EvmBlock{EvmHeader: EvmHeader{Number: big.NewInt(1)}}, checker)
+
+	want := new(freeze.CachedRegistryChecker)
+	want.SetUpgrades(upgrades)
+	require.Equal(t, want, checker)
 }
 
 func TestTransactionProcessor_Release_CanBeCalledRepeatedly(t *testing.T) {
@@ -4968,7 +4985,7 @@ func TestTransactionProcessor_Run_ForwardsTimeToBundleProcessing(t *testing.T) {
 		},
 	}
 
-	txProcessor := NewTransactionProcessorForBlock(chain, stateDb, block)
+	txProcessor := NewTransactionProcessorForBlock(chain, stateDb, block, new(freeze.CachedRegistryChecker))
 
 	// Processable Bundles should be processed.
 	processableBundle := bundle.NewBuilder().AllOf().SetNotBefore(currentTime).Build()

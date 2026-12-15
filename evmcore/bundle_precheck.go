@@ -24,6 +24,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/utils"
@@ -92,12 +93,21 @@ type BundleState struct {
 // both chain and stateDb shall be non-nil and properly initialized.
 // The lifetime of the chainDb object is not managed by this function and
 // callers are responsible from releasing it when it is no longer needed.
+// The trial run checks freezes with freezeChecker.
 func GetBundleState(
 	chain ChainStateForBundleEval,
 	stateDb state.StateDB,
 	envelope *types.Transaction,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) BundleState {
-	return getBundleState(chain, stateDb, envelope, trialRunBundle)
+	trialRun := func(
+		envelope *types.Transaction,
+		chain ChainStateForBundleEval,
+		stateDb state.StateDB,
+	) (*float64, bool) {
+		return trialRunBundle(envelope, chain, stateDb, freezeChecker)
+	}
+	return getBundleState(chain, stateDb, envelope, trialRun)
 }
 
 // getBundleState is the internal version of GetBundleState, allowing to inject
@@ -357,16 +367,18 @@ func (t *nonceTracker) restore(backup *nonceTracker) {
 // trialRunBundle performs a trial run of the bundle on the EVM to check whether it can
 // succeed or not. It returns the gas efficiency (ratio of billed gas to execution cost)
 // and a boolean indicating if the trial run results in at least one accepted transaction.
+// The trial run checks freezes with freezeChecker.
 func trialRunBundle(
 	envelope *types.Transaction,
 	chain ChainStateForBundleEval,
 	stateDb state.StateDB,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) (*float64, bool) {
 	return trialRunBundleInternal(
 		envelope,
 		chain,
 		stateDb,
-		realTransactionProcessorFactory{},
+		realTransactionProcessorFactory{freezeChecker: freezeChecker},
 		rand.Read,
 		evaluatedBundlesCounter,
 		evaluatedBundlesExecutionCostCounter,
@@ -454,14 +466,16 @@ type transactionProcessor interface {
 	Release()
 }
 
-type realTransactionProcessorFactory struct{}
+type realTransactionProcessorFactory struct {
+	freezeChecker *freeze.CachedRegistryChecker
+}
 
-func (realTransactionProcessorFactory) newTransactionProcessor(
+func (f realTransactionProcessorFactory) newTransactionProcessor(
 	chain ChainState,
 	stateDb state.StateDB,
 	block *EvmBlock,
 ) transactionProcessor {
-	return NewTransactionProcessorForBlock(chain, stateDb, block)
+	return NewTransactionProcessorForBlock(chain, stateDb, block, f.freezeChecker)
 }
 
 func makeRunnableState(gasEfficiency *float64) BundleState {
@@ -487,6 +501,7 @@ type BundleEvaluator interface {
 		chain ChainStateForBundleEval,
 		stateDb state.StateDB,
 		envelope *types.Transaction,
+		freezeChecker *freeze.CachedRegistryChecker,
 	) BundleState
 }
 
@@ -525,6 +540,7 @@ func (c *bundleEvaluationCache) GetBundleState(
 	chain ChainStateForBundleEval,
 	stateDb state.StateDB,
 	envelope *types.Transaction,
+	freezeChecker *freeze.CachedRegistryChecker,
 ) BundleState {
 
 	if !bundle.IsEnvelope(envelope) {
@@ -558,7 +574,7 @@ func (c *bundleEvaluationCache) GetBundleState(
 		return state
 	}
 
-	state := GetBundleState(chain, stateDb, envelope)
+	state := GetBundleState(chain, stateDb, envelope, freezeChecker)
 	c.cache.Add(key, state)
 	return state
 }

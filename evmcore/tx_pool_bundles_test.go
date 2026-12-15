@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/utils"
@@ -155,6 +156,47 @@ func TestTxPool_TransactionsAreQueuedAccordingToTheirExecutionStatus(t *testing.
 			expectContents(t, pending, queued, test.expectedPending, test.expectedQueued)
 		})
 	}
+}
+
+func TestTxPool_EvaluatesBundlesWithItsFreezeChecker(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	chainId := big.NewInt(123)
+	rules := opera.Rules{
+		NetworkID: chainId.Uint64(),
+		Economy:   opera.EconomyRules{Gas: opera.GasRules{MaxEventGas: 30_000_000}},
+		Upgrades:  opera.Upgrades{Allegro: true, Brio: true, TransactionBundles: true},
+	}
+	chainConfig := opera.CreateTransientEvmChainConfig(chainId.Uint64(), []opera.UpgradeHeight{{Upgrades: rules.Upgrades}}, 1)
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	stateDb := state.NewMockStateDB(ctrl)
+	mockStateDbExecutionUsageForAccountWithNonce(stateDb, crypto.PubkeyToAddress(key.PublicKey), 0)
+	chain := NewMockStateReader(ctrl)
+	chain.EXPECT().CurrentBlock().Return(&EvmBlock{EvmHeader: EvmHeader{Number: big.NewInt(1)}}).AnyTimes()
+	chain.EXPECT().CurrentConfig().Return(chainConfig).AnyTimes()
+	chain.EXPECT().CurrentStateDB().Return(stateDb, nil).AnyTimes()
+	chain.EXPECT().CurrentMaxGasLimit().Return(rules.Economy.Gas.MaxEventGas).AnyTimes()
+	chain.EXPECT().CurrentBaseFee().Return(big.NewInt(1)).AnyTimes()
+	chain.EXPECT().CurrentRules().Return(rules).AnyTimes()
+	subscriber := NewMocksubscriber(ctrl)
+	subscriberErr := make(chan error)
+	subscriber.EXPECT().Err().Return(subscriberErr).AnyTimes()
+	subscriber.EXPECT().Unsubscribe().Do(func() { close(subscriberErr) })
+	chain.EXPECT().SubscribeNewBlock(gomock.Any()).Return(subscriber).AnyTimes()
+
+	evaluator := NewMockBundleEvaluator(ctrl)
+	poolConfig := DefaultTxPoolConfig
+	poolConfig.Journal = ""
+	pool := newTxPool(poolConfig, chainConfig, chain, func(opera.Rules, StateReader, state.StateDB, types.Signer) utils.TransactionCheckFunc { return nil }, evaluator)
+	defer pool.Stop()
+
+	// validating the envelope evaluates it once, promoting it twice
+	sameChecker := gomock.Cond(func(c *freeze.CachedRegistryChecker) bool { return c == &pool.freezeChecker })
+	evaluator.EXPECT().GetBundleState(gomock.Any(), gomock.Any(), gomock.Any(), sameChecker).Return(BundleState{Executable: true}).Times(3)
+	envelope := bundle.NewBuilder().WithSigner(types.LatestSignerForChainID(chainId)).
+		AllOf(bundle.Step(key, &types.AccessListTx{Gas: 60_000})).Build()
+	require.NoError(t, pool.AddLocal(envelope))
 }
 
 func expectContents(t *testing.T,
