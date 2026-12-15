@@ -116,7 +116,7 @@ func (c *CachedRegistryChecker) SetUpgrades(upgrades opera.Upgrades) {
 // of db, so the running transaction's own writes to the registry do not apply to
 // it. It reads them again only if the registry's revision changed.
 func (c *CachedRegistryChecker) Load(db StateReader) {
-	if !c.upgrades.AccountFreeze {
+	if !c.IsEnabled() {
 		return
 	}
 	_, revision := db.GetStateAndCommittedState(registry.GetAddress(), registry.GetRevisionSlot())
