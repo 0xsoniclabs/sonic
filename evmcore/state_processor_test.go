@@ -3977,7 +3977,7 @@ func TestEvm_RunTransaction_AccountFreeze_SkipsTransactionsOfFrozenSenders(t *te
 					state.EXPECT().GetNonce(any).Return(uint64(0)).AnyTimes()
 					state.EXPECT().SetNonce(any, any, any)
 					state.EXPECT().GetCode(any).Return([]byte{}).AnyTimes()
-					state.EXPECT().Snapshot().Return(1).Times(2)
+					state.EXPECT().Snapshot().Return(1)
 					state.EXPECT().Exist(any).Return(true)
 					state.EXPECT().GetRefund().Return(uint64(0)).AnyTimes()
 					state.EXPECT().AddBalance(any, any, any).AnyTimes()

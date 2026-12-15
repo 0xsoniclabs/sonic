@@ -165,7 +165,7 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 		require.Equal(t, uint64(1), nonce)
 	})
 
-	t.Run("transaction moving frozen funds drops its EIP-7702 authorizations", func(t *testing.T) {
+	t.Run("transaction moving frozen funds through code keeps its EIP-7702 authorizations", func(t *testing.T) {
 		account := tests.MakeAccountWithBalance(t, net, oneS)
 		_, receipt, err := tests.DeployContract(net, payer.DeployPayer)
 		require.NoError(t, err)
@@ -190,32 +190,40 @@ func TestAccountFreeze_FrozenSendersAndFundMoves(t *testing.T) {
 
 		code, err := client.CodeAt(t.Context(), account.Address(), nil)
 		require.NoError(t, err)
-		require.Empty(t, code, "delegation rolled back")
+		require.Equal(t, types.AddressToDelegation(auth.Address), code)
 		nonce, err := client.NonceAt(t.Context(), account.Address(), nil)
 		require.NoError(t, err)
-		require.Equal(t, uint64(1), nonce, "only the transaction's nonce is used")
+		require.Equal(t, uint64(2), nonce)
 	})
 
-	t.Run("contract paying a frozen account fails", func(t *testing.T) {
+	t.Run("contract cannot pay a frozen account", func(t *testing.T) {
 		cases := map[string]struct {
-			pay func(*payer.Payer, *bind.TransactOpts, common.Address, *big.Int) (*types.Transaction, error)
+			pay          func(*payer.Payer, *bind.TransactOpts, common.Address, *big.Int) (*types.Transaction, error)
+			expectStatus uint64
+			expectLogs   int
+			expectError  string // of the contract's call in the trace
 		}{
-			"checking the result": {pay: (*payer.Payer).Pay},
-			"ignoring the result": {pay: (*payer.Payer).PayIgnoringResult},
+			"checking the result": {pay: (*payer.Payer).Pay, expectStatus: types.ReceiptStatusFailed, expectError: "Reverted"},
+			"ignoring the result": {pay: (*payer.Payer).PayIgnoringResult, expectStatus: types.ReceiptStatusSuccessful, expectLogs: 1},
 		}
 		for name, c := range cases {
 			t.Run(name, func(t *testing.T) {
-				contract, _ := deployFundedPayer(t, net, 10)
+				contract, address := deployFundedPayer(t, net, 10)
 				before := balanceOf(t, client, frozen.Address())
 
 				tx, err := c.pay(contract, unsentOpts(t, net, net.GetSessionSponsor()), frozen.Address(), big.NewInt(1))
 				require.NoError(t, err)
 				receipt, err := net.Run(tx)
 				require.NoError(t, err)
-				require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
-				require.Empty(t, receipt.Logs)
+				require.Equal(t, c.expectStatus, receipt.Status)
+				require.Len(t, receipt.Logs, c.expectLogs)
 
+				require.Equal(t, int64(10), balanceOf(t, client, address).Int64())
 				require.Equal(t, before, balanceOf(t, client, frozen.Address()))
+
+				var traces []struct{ Error string }
+				require.NoError(t, client.Client().Call(&traces, "trace_transaction", tx.Hash()))
+				require.Equal(t, []struct{ Error string }{{c.expectError}, {"account is frozen: " + frozen.Address().Hex() + " cannot move S"}}, traces)
 			})
 		}
 	})

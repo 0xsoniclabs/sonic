@@ -299,10 +299,9 @@ func (tr *TraceStructLogger) OnTxEnd(receipt *types.Receipt, err error) {
 }
 
 // processOutput records the output and the error of the action. Errors get
-// their Parity names, such as "Reverted", except that the error of a message
-// reverted by the account freeze, which freeze.ApplyMessage gives its outermost
-// call, is its revert reason, such as "account is frozen: 0x… cannot move S". A
-// contract reverting with such a reason keeps "Reverted".
+// their Parity names, such as "Reverted", except that the error of a call
+// reverted with the account freeze's reason, by the freeze or by a contract, is
+// that reason, such as "account is frozen: 0x… cannot move S".
 func (trace *ActionTrace) processOutput(output []byte, err error, rootTrace bool) {
 	output = common.CopyBytes(output)
 	if err == nil {
@@ -326,12 +325,11 @@ func (trace *ActionTrace) processOutput(output []byte, err error, rootTrace bool
 	if trace.TraceType == CREATE {
 		trace.Action.To = nil
 	}
-	if errors.Is(err, freeze.ErrFrozenAccount) {
-		trace.Error = freeze.ErrFrozenAccount.Error()
-		if reason, err := abi.UnpackRevert(output); err == nil {
+	if errors.Is(err, vm.ErrExecutionReverted) {
+		if reason, err := abi.UnpackRevert(output); err == nil && strings.HasPrefix(reason, freeze.ErrFrozenAccount.Error()) {
 			trace.Error = reason
+			return
 		}
-		return
 	}
 	if traceError, ok := toParityError(err.Error()); ok {
 		trace.Error = traceError

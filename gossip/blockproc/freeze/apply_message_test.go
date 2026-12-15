@@ -23,6 +23,8 @@ import (
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/tosca/go/geth_adapter"
+	"github.com/0xsoniclabs/tosca/go/interpreter/sfvm"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -30,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
@@ -90,22 +93,6 @@ func apply(t *testing.T, evm *vm.EVM, from common.Address, to *common.Address, v
 // succeeded, and then stores 1 in slot 0.
 func payCode(to common.Address) []byte {
 	return append(callCode(to, 1), 0x60, 0x01, 0x60, 0x00, 0x55, 0x00)
-}
-
-// revertCode is like payCode but reverts instead of storing.
-func revertCode(to common.Address) []byte {
-	return append(callCode(to, 1), 0x60, 0x00, 0x60, 0x00, 0xfd)
-}
-
-// revertWithCode reverts with data, which must be shorter than 256 bytes.
-func revertWithCode(data []byte) []byte {
-	var code []byte
-	for offset := 0; offset < len(data); offset += 32 {
-		word := make([]byte, 32)
-		copy(word, data[offset:])
-		code = append(append(append(code, 0x7f), word...), 0x60, byte(offset), 0x52) // PUSH32 word PUSH1 offset MSTORE
-	}
-	return append(code, 0x60, byte(len(data)), 0x60, 0x00, 0xfd) // PUSH1 len PUSH1 0 REVERT
 }
 
 // callCode calls `to` with value wei with all gas and ignores whether the call
@@ -174,31 +161,25 @@ func TestApplyMessage_RejectsFrozenSenders(t *testing.T) {
 	}
 }
 
-func TestApplyMessage_RestoresTheStateDBAndTracerOfTheEVM(t *testing.T) {
+func TestApplyMessage_RestoresTheEVM(t *testing.T) {
 	payer := common.Address{0x2}
 	tests := map[string]struct {
 		accountFreeze          bool
 		to                     common.Address
 		nonce                  uint64
-		withoutOnExit          bool
 		expectErr, expectVMErr error
 	}{
-		"disabled":                      {accountFreeze: false, to: payer},
-		"enabled non-frozen":            {accountFreeze: true, to: common.Address{0x3}},
-		"enabled frozen":                {accountFreeze: true, to: payer, expectVMErr: vm.ErrExecutionReverted},
-		"enabled frozen without OnExit": {accountFreeze: true, to: payer, withoutOnExit: true, expectVMErr: vm.ErrExecutionReverted},
-		"invalid message":               {accountFreeze: true, to: payer, nonce: 1, expectErr: core.ErrNonceTooHigh},
+		"disabled":           {accountFreeze: false, to: payer},
+		"enabled non-frozen": {accountFreeze: true, to: common.Address{0x3}},
+		"enabled frozen":     {accountFreeze: true, to: payer, expectVMErr: vm.ErrExecutionReverted},
+		"invalid message":    {accountFreeze: true, to: payer, nonce: 1, expectErr: core.ErrNonceTooHigh},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			evm, statedb := newEVMWithFrozenAccounts(t)
-			hooks := &tracing.Hooks{OnExit: func(int, []byte, uint64, error, bool) {}}
-			if test.withoutOnExit {
-				hooks.OnExit = nil
-			}
-			evm.Config.Tracer = hooks
-			statedb.AddBalance(payer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-			statedb.SetCode(payer, payCode(frozenAccount), tracing.CodeChangeUnspecified)
+			statedb.SetCode(payer, transferLogCode(payer, frozenAccount), tracing.CodeChangeUnspecified)
+			var called bool
+			evm.Config.CheckCall = func(int) []byte { called = true; return nil }
 
 			zero := new(uint256.Int)
 			result, err := ApplyMessage(evm, &core.Message{
@@ -210,12 +191,20 @@ func TestApplyMessage_RestoresTheStateDBAndTracerOfTheEVM(t *testing.T) {
 				require.ErrorIs(t, result.Err, test.expectVMErr)
 			}
 			require.Same(t, statedb, evm.StateDB)
-			require.Same(t, hooks, evm.Config.Tracer)
+			called = false
+			evm.Config.CheckCall(0)
+			require.True(t, called)
 		})
 	}
 }
 
-func TestApplyMessage_FailsTheWholeTransactionNotJustTheCall(t *testing.T) {
+func TestApplyMessage_FailsOnlyTheCallMovingFrozenFunds(t *testing.T) {
+	sfvmInterpreter, err := sfvm.NewInterpreter(sfvm.Config{})
+	require.NoError(t, err)
+	interpreters := map[string]vm.InterpreterFactory{
+		"geth": nil,
+		"sfvm": geth_adapter.NewGethInterpreterFactory(sfvmInterpreter),
+	}
 	other, caller, callee := common.Address{0x2}, common.Address{0x3}, common.Address{0x4}
 	created := crypto.CreateAddress(caller, 0)
 	createWithValue := []byte{0x60, 0x00, 0x60, 0x00, 0x60, 0x01, 0xf0, 0x50} // CREATE(1, 0, 0) POP
@@ -226,98 +215,69 @@ func TestApplyMessage_FailsTheWholeTransactionNotJustTheCall(t *testing.T) {
 	}{
 		"value to a frozen contract":         {call: callCode(callee, 1), calleeCode: []byte{0x00}, frozen: []common.Address{callee}},
 		"value from a frozen contract":       {call: callCode(callee, 0), calleeCode: callCode(other, 1), frozen: []common.Address{callee}},
-		"payment to a frozen account":        {call: callCode(callee, 0), calleeCode: callCode(frozenAccount, 1)},
+		"payment to a frozen account":        {call: callCode(frozenAccount, 1)},
 		"selfdestruct to a frozen account":   {call: callCode(callee, 0), calleeCode: selfdestructCode(frozenAccount)},
 		"token transfer to a frozen account": {call: callCode(callee, 0), calleeCode: transferLogCode(callee, frozenAccount)},
+		"token transfer in a DELEGATECALL":   {call: program.New().DelegateCall(nil, callee, 0, 0, 0, 0).Op(vm.POP).Bytes(), calleeCode: transferLogCode(callee, frozenAccount)},
+		"token transfer in a CALLCODE":       {call: program.New().CallCode(nil, callee, 0, 0, 0, 0, 0).Op(vm.POP).Bytes(), calleeCode: transferLogCode(callee, frozenAccount)},
 		"creation at a frozen address":       {call: createWithValue, frozen: []common.Address{created}},
 	}
 	modes := map[string]struct {
 		accountFreeze bool
-		expectErr     error
-		expectStored  common.Hash // what the caller stored after the call
+		requireFunds  require.ComparisonAssertionFunc // compares the funds before and after
 	}{
-		"without the freeze": {expectStored: common.Hash{31: 1}},
-		"with the freeze":    {accountFreeze: true, expectErr: vm.ErrExecutionReverted},
+		"without the freeze": {requireFunds: require.NotEqual},
+		"with the freeze":    {accountFreeze: true, requireFunds: require.Equal},
 	}
 	for name, test := range tests {
-		for modeName, mode := range modes {
-			t.Run(name+"/"+modeName, func(t *testing.T) {
-				evm, statedb := newEVMWithFrozenAccounts(t, test.frozen...)
-				statedb.AddBalance(caller, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-				statedb.SetCode(caller, slices.Concat(test.call, []byte{0x60, 0x01, 0x60, 0x00, 0x55}), tracing.CodeChangeUnspecified)
-				statedb.AddBalance(callee, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-				statedb.SetCode(callee, test.calleeCode, tracing.CodeChangeUnspecified)
+		for interpreter, factory := range interpreters {
+			for modeName, mode := range modes {
+				t.Run(name+"/"+interpreter+"/"+modeName, func(t *testing.T) {
+					evm, statedb := newEVMWithFrozenAccounts(t, test.frozen...)
+					evm.Config.Interpreter = factory
+					statedb.AddBalance(caller, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+					statedb.SetCode(caller, slices.Concat(test.call, []byte{0x60, 0x01, 0x60, 0x00, 0x55}), tracing.CodeChangeUnspecified)
+					statedb.AddBalance(callee, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+					statedb.SetCode(callee, test.calleeCode, tracing.CodeChangeUnspecified)
+					// funds returns the log count and the balances
+					funds := func() []uint64 {
+						funds := []uint64{uint64(len(statedb.Logs()))}
+						for _, account := range []common.Address{caller, callee, other, frozenAccount, created} {
+							funds = append(funds, statedb.GetBalance(account).Uint64())
+						}
+						return funds
+					}
 
-				result := apply(t, evm, sender, &caller, 0, mode.accountFreeze)
-				require.Equal(t, mode.expectErr, result.Err)
-				require.Equal(t, mode.accountFreeze, IsFrozenRevert(result))
-				require.Equal(t, mode.expectStored, statedb.GetState(caller, common.Hash{}))
-			})
+					before := funds()
+					result := apply(t, evm, sender, &caller, 0, mode.accountFreeze)
+					require.NoError(t, result.Err)
+					mode.requireFunds(t, before, funds())
+					require.Equal(t, common.Hash{31: 1}, statedb.GetState(caller, common.Hash{}))
+				})
+			}
 		}
 	}
 }
 
-func TestApplyMessage_SettlesFrozenMovesAsRevertedTransactions(t *testing.T) {
-	other, created := common.Address{0x2}, crypto.CreateAddress(sender, 0)
-	// SSTORE(1, 1) SSTORE(1, 0), then the payment
-	refundThenPay := append([]byte{0x60, 0x01, 0x60, 0x01, 0x55, 0x60, 0x00, 0x60, 0x01, 0x55}, payCode(frozenAccount)...)
-	tests := map[string]struct {
-		to           *common.Address
-		value        uint64
-		code         []byte
-		expectReason tracing.NonceChangeReason
-		expectMove   string
-	}{
-		"value to frozen":               {to: &frozenAccount, value: 1, expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"value from frozen":             {to: &frozenAccount, code: payCode(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"creation at frozen":            {to: nil, value: 1, expectReason: tracing.NonceChangeContractCreator, expectMove: created.Hex() + " cannot move S"},
-		"selfdestruct to frozen":        {to: &other, code: selfdestructCode(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"selfdestruct from frozen":      {to: &frozenAccount, code: selfdestructCode(other), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"contract ignoring the failure": {to: &other, code: payCode(frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-		"token transfer to frozen":      {to: &other, code: transferLogCode(other, frozenAccount), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
-		"token transfer from frozen":    {to: &other, code: transferLogCode(frozenAccount, other), expectReason: tracing.NonceChangeEoACall, expectMove: frozenAccount.Hex() + " cannot move token " + other.Hex()},
-		"refund before the move":        {to: &other, code: refundThenPay, expectReason: tracing.NonceChangeEoACall, expectMove: moveS},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			setup := func() (*vm.EVM, *state.StateDB) {
-				evm, statedb := newEVMWithFrozenAccounts(t, created)
-				if test.to != nil {
-					statedb.AddBalance(*test.to, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-					statedb.SetCode(*test.to, test.code, tracing.CodeChangeUnspecified)
-				}
-				return evm, statedb
-			}
-			executedEVM, _ := setup()
-			executed := apply(t, executedEVM, sender, test.to, test.value, false)
-			require.NoError(t, executed.Err)
+func TestApplyMessage_RevertsAMessagePayingAFrozenAccount(t *testing.T) {
+	executedEVM, _ := newEVMWithFrozenAccounts(t)
+	executed := apply(t, executedEVM, sender, &frozenAccount, 1, false)
+	require.NoError(t, executed.Err)
 
-			evm, statedb := setup()
-			var reason tracing.NonceChangeReason
-			evm.StateDB = state.NewHookedState(statedb, &tracing.Hooks{
-				OnNonceChangeV2: func(_ common.Address, _, _ uint64, r tracing.NonceChangeReason) { reason = r },
-			})
-			balances := func() []uint64 {
-				return []uint64{statedb.GetBalance(frozenAccount).Uint64(), statedb.GetBalance(other).Uint64(), statedb.GetBalance(created).Uint64()}
-			}
-			before, balance := balances(), statedb.GetBalance(sender).Uint64()
+	evm, statedb := newEVMWithFrozenAccounts(t)
+	balance := statedb.GetBalance(sender).Uint64()
 
-			result := apply(t, evm, sender, test.to, test.value, true)
-			require.Equal(t, vm.ErrExecutionReverted, result.Err, "ExecutionResult.Revert needs the plain error")
-			require.True(t, IsFrozenRevert(result))
-			revertReason, err := abi.UnpackRevert(result.ReturnData)
-			require.NoError(t, err)
-			require.Equal(t, "account is frozen: "+test.expectMove, revertReason)
-			require.Equal(t, before, balances())
-			require.Equal(t, common.Hash{}, statedb.GetState(other, common.Hash{}))
-			require.Empty(t, statedb.Logs())
+	result := apply(t, evm, sender, &frozenAccount, 1, true)
+	require.Equal(t, vm.ErrExecutionReverted, result.Err)
+	require.True(t, IsFrozenRevert(result))
+	revertReason, err := abi.UnpackRevert(result.ReturnData)
+	require.NoError(t, err)
+	require.Equal(t, "account is frozen: "+moveS, revertReason)
+	require.True(t, statedb.GetBalance(frozenAccount).IsZero())
 
-			require.Equal(t, uint64(1), statedb.GetNonce(sender))
-			require.Equal(t, test.expectReason, reason)
-			require.Equal(t, balance-result.UsedGas*gasPrice, statedb.GetBalance(sender).Uint64())
-			require.Equal(t, []uint64{executed.UsedGas, executed.MaxUsedGas}, []uint64{result.UsedGas, result.MaxUsedGas})
-		})
-	}
+	require.Equal(t, uint64(1), statedb.GetNonce(sender))
+	require.Equal(t, balance-result.UsedGas*gasPrice, statedb.GetBalance(sender).Uint64())
+	require.Equal(t, []uint64{executed.UsedGas, executed.MaxUsedGas}, []uint64{result.UsedGas, result.MaxUsedGas})
 }
 
 func TestApplyMessage_ReportsTheFreezeRevertToTracers(t *testing.T) {
@@ -327,74 +287,35 @@ func TestApplyMessage_ReportsTheFreezeRevertToTracers(t *testing.T) {
 		err      error
 		reverted bool
 	}
-	var exits []exit
-	record := func(depth int, output []byte, err error, reverted bool) {
-		reason, _ := abi.UnpackRevert(output)
-		exits = append(exits, exit{depth, reason, err, reverted})
-		clear(output)
+	failed := func(depth int, account common.Address) exit {
+		return exit{depth, "account is frozen: " + account.Hex() + " cannot move S", vm.VMErrorFromErr(vm.ErrExecutionReverted), true}
 	}
-	tests := map[string]*tracing.Hooks{
-		"OnExit": {OnExit: func(depth int, output []byte, _ uint64, err error, reverted bool) {
-			record(depth, output, err, reverted)
-		}},
-		"OnExitV2": {OnExitV2: func(depth int, output []byte, _ tracing.Gas, err error, reverted bool) {
-			record(depth, output, err, reverted)
-		}},
+	payer, caller := common.Address{0x2}, common.Address{0x3}
+	// caller, at depth 0, pays payer, at depth 1, which pays frozenAccount
+	tests := map[string]struct {
+		value       uint64
+		frozen      []common.Address // in addition to frozenAccount
+		expectExits []exit
+	}{
+		"inner call":     {expectExits: []exit{failed(2, frozenAccount), {depth: 1}, {depth: 0}}},
+		"outermost call": {value: 1, frozen: []common.Address{caller}, expectExits: []exit{{depth: 2}, {depth: 1}, failed(0, caller)}},
 	}
-	for name, hooks := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			exits = nil
-			payer := common.Address{0x2}
-			evm, statedb := newEVMWithFrozenAccounts(t)
-			statedb.AddBalance(payer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+			evm, statedb := newEVMWithFrozenAccounts(t, test.frozen...)
 			statedb.SetCode(payer, payCode(frozenAccount), tracing.CodeChangeUnspecified)
-			evm.Config.Tracer = hooks
+			statedb.AddBalance(caller, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+			statedb.SetCode(caller, callCode(payer, 1), tracing.CodeChangeUnspecified)
+			var exits []exit
+			evm.Config.Tracer = &tracing.Hooks{OnExit: func(depth int, output []byte, _ uint64, err error, reverted bool) {
+				reason, _ := abi.UnpackRevert(output)
+				exits = append(exits, exit{depth, reason, err, reverted})
+			}}
 
-			result := apply(t, evm, sender, &payer, 0, true)
-			require.Equal(t, []exit{
-				{depth: 1},
-				{depth: 0, reason: "account is frozen: " + moveS, err: vm.VMErrorFromErr(errFrozenRevert), reverted: true},
-			}, exits)
-			require.ErrorIs(t, exits[1].err, ErrFrozenAccount)
-			require.ErrorIs(t, exits[1].err, vm.ErrExecutionReverted)
-			require.EqualError(t, exits[1].err, vm.ErrExecutionReverted.Error())
-			reason, err := abi.UnpackRevert(result.ReturnData)
-			require.NoError(t, err)
-			require.Equal(t, "account is frozen: "+moveS, reason)
+			apply(t, evm, sender, &caller, test.value, true)
+			require.Equal(t, test.expectExits, exits)
 		})
 	}
-}
-
-func TestApplyMessage_ReportsAContractRevertingLikeTheFreezeAsAPlainRevert(t *testing.T) {
-	target := common.Address{0x2}
-	evm, statedb := newEVMWithFrozenAccounts(t)
-	statedb.SetCode(target, revertWithCode(frozenRevertData(moveS)), tracing.CodeChangeUnspecified)
-	var exitErr error
-	evm.Config.Tracer = &tracing.Hooks{OnExit: func(depth int, _ []byte, _ uint64, err error, _ bool) {
-		if depth == 0 {
-			exitErr = err
-		}
-	}}
-
-	result := apply(t, evm, sender, &target, 0, true)
-	require.ErrorIs(t, exitErr, vm.ErrExecutionReverted)
-	require.NotErrorIs(t, exitErr, ErrFrozenAccount)
-	require.True(t, IsFrozenRevert(result), "the revert data of the contract equals that of the freeze")
-}
-
-func TestWithFreezeRevert_KeepsTracersWithoutExitHooks(t *testing.T) {
-	state := Wrap(nil, nil)
-	require.Nil(t, withFreezeRevert(nil, state, sender))
-	hooks := &tracing.Hooks{OnEnter: func(int, byte, common.Address, common.Address, []byte, uint64, *big.Int) {}}
-	require.Same(t, hooks, withFreezeRevert(hooks, state, sender))
-}
-
-func TestErrFrozenRevert_ReadsAsARevertOfTheFreeze(t *testing.T) {
-	require.ErrorIs(t, errFrozenRevert, vm.ErrExecutionReverted)
-	require.ErrorIs(t, errFrozenRevert, ErrFrozenAccount)
-	require.NotErrorIs(t, errFrozenRevert, vm.ErrOutOfGas)
-	require.EqualError(t, errFrozenRevert, vm.ErrExecutionReverted.Error())
-	require.NotErrorIs(t, vm.ErrExecutionReverted, ErrFrozenAccount)
 }
 
 func TestIsFrozenRevert_RecognizesTheResultOfTheFreeze(t *testing.T) {
@@ -444,10 +365,11 @@ func TestApplyMessage_IgnoresMovesThatDoNotViolateTheFreeze(t *testing.T) {
 			evm, statedb := newEVMWithFrozenAccounts(t)
 			statedb.AddBalance(test.from, uint256.NewInt(gasLimit*gasPrice), tracing.BalanceChangeUnspecified)
 			statedb.AddBalance(payer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-			statedb.SetCode(payer, payCode(frozenAccount), tracing.CodeChangeUnspecified)
+			statedb.SetCode(payer, selfdestructCode(frozenAccount), tracing.CodeChangeUnspecified)
 			statedb.AddBalance(outer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
 			statedb.SetCode(outer, payCode(inner), tracing.CodeChangeUnspecified)
-			statedb.SetCode(inner, revertCode(frozenAccount), tracing.CodeChangeUnspecified)
+			transfer := transferLogCode(inner, frozenAccount)
+			statedb.SetCode(inner, append(transfer[:len(transfer)-1], 0x60, 0x00, 0x60, 0x00, 0xfd), tracing.CodeChangeUnspecified) // REVERT instead of STOP
 			var outermostReverted bool
 			evm.Config.Tracer = &tracing.Hooks{OnExit: func(depth int, _ []byte, _ uint64, _ error, reverted bool) {
 				if depth == 0 {
@@ -463,42 +385,28 @@ func TestApplyMessage_IgnoresMovesThatDoNotViolateTheFreeze(t *testing.T) {
 	}
 }
 
-func TestApplyMessage_FrozenMoveUndoesItsAuthorizations(t *testing.T) {
+func TestApplyMessage_FrozenMoveKeepsItsAuthorizations(t *testing.T) {
 	payer, delegate := common.Address{0x2}, common.Address{0x7}
-	tests := map[string]struct {
-		accountFreeze bool
-		expectVMErr   error
-		expectNonce   uint64
-		expectCode    []byte
-	}{
-		"freeze disabled": {accountFreeze: false, expectNonce: 1, expectCode: types.AddressToDelegation(delegate)},
-		"freeze enabled":  {accountFreeze: true, expectVMErr: vm.ErrExecutionReverted},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			evm, statedb := newEVMWithFrozenAccounts(t)
-			statedb.AddBalance(payer, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-			statedb.SetCode(payer, payCode(frozenAccount), tracing.CodeChangeUnspecified)
-			key, err := crypto.GenerateKey()
-			require.NoError(t, err)
-			auth, err := types.SignSetCode(key, types.SetCodeAuthorization{
-				ChainID: *uint256.MustFromBig(params.MergedTestChainConfig.ChainID),
-				Address: delegate,
-			})
-			require.NoError(t, err)
+	evm, statedb := newEVMWithFrozenAccounts(t)
+	statedb.SetCode(payer, transferLogCode(payer, frozenAccount), tracing.CodeChangeUnspecified)
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	auth, err := types.SignSetCode(key, types.SetCodeAuthorization{
+		ChainID: *uint256.MustFromBig(params.MergedTestChainConfig.ChainID),
+		Address: delegate,
+	})
+	require.NoError(t, err)
 
-			zero := new(uint256.Int)
-			result, err := ApplyMessage(evm, &core.Message{
-				From: sender, To: &payer, Value: zero, GasLimit: 1_000_000,
-				GasPrice: zero, GasFeeCap: zero, GasTipCap: zero,
-				SetCodeAuthorizations: []types.SetCodeAuthorization{auth},
-			}, core.NewGasPool(1_000_000), NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: test.accountFreeze}, statedb))
-			require.NoError(t, err)
-			require.ErrorIs(t, result.Err, test.expectVMErr)
+	zero := new(uint256.Int)
+	result, err := ApplyMessage(evm, &core.Message{
+		From: sender, To: &payer, Value: zero, GasLimit: 1_000_000,
+		GasPrice: zero, GasFeeCap: zero, GasTipCap: zero,
+		SetCodeAuthorizations: []types.SetCodeAuthorization{auth},
+	}, core.NewGasPool(1_000_000), NewUncachedRegistryChecker(opera.Upgrades{AccountFreeze: true}, statedb))
+	require.NoError(t, err)
+	require.True(t, IsFrozenRevert(result))
 
-			authority := crypto.PubkeyToAddress(key.PublicKey)
-			require.Equal(t, test.expectNonce, statedb.GetNonce(authority))
-			require.Equal(t, test.expectCode, statedb.GetCode(authority))
-		})
-	}
+	authority := crypto.PubkeyToAddress(key.PublicKey)
+	require.Equal(t, uint64(1), statedb.GetNonce(authority))
+	require.Equal(t, types.AddressToDelegation(delegate), statedb.GetCode(authority))
 }
