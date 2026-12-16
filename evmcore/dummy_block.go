@@ -121,6 +121,7 @@ func ToEvmHeader(block *inter.Block, prevHash common.Hash, rules opera.Rules) *E
 		Hash:            block.Hash(),
 		ParentHash:      prevHash,
 		Root:            block.StateRoot,
+		TxHash:          block.TransactionsHashRoot,
 		Number:          big.NewInt(int64(block.Number)),
 		Time:            block.Time,
 		Duration:        time.Duration(block.Duration) * time.Nanosecond,

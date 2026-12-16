@@ -289,6 +289,7 @@ func testConsensusCallback_SingleProposer_HandlesBlockSkippingCorrectly(t *testi
 						BaseFee: big.NewInt(0),
 						TxHash:  common.Hash{1, 2, 3},
 					},
+					Transactions: types.Transactions{},
 				}, 0, nil, nil)
 
 				evmModule.EXPECT().
@@ -436,6 +437,7 @@ func testConsensusCallback_UsesBlockStartRulesAcrossEpochSealing(t *testing.T, u
 			BaseFee: big.NewInt(0),
 			TxHash:  common.Hash{1, 2, 3},
 		},
+		Transactions: types.Transactions{},
 	}, 0, nil, nil)
 	evmModule := blockproc.NewMockEVM(ctrl)
 	evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
@@ -878,9 +880,10 @@ func testConsensusCallback_AppliesTransactionPriorities(t *testing.T, upgrades o
 	evmProcessor.EXPECT().Finalize().Return(&evmcore.EvmBlock{
 		EvmHeader: evmcore.EvmHeader{
 			BaseFee: big.NewInt(0),
-			// A non-empty transaction root, as required for caching the block.
-			TxHash: common.Hash{1, 2, 3},
+			TxHash:  common.Hash{1, 2, 3},
 		},
+		// A transaction list, as required for caching the block.
+		Transactions: types.Transactions{},
 	}, 0, nil, nil)
 	evmModule := blockproc.NewMockEVM(ctrl)
 	evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)

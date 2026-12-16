@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/gossip/emitter"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -402,4 +403,42 @@ func TestEthApiBackend_GetHeads_ReportsUnavailableHeadsWhileEpochStoreLagsBehind
 		_, err = backend.GetHeads(t.Context(), rpc.PendingBlockNumber)
 	})
 	require.ErrorIs(t, err, errHeadsUnavailable)
+}
+
+func TestEthApiBackend_HeaderByNumber_MatchesTheFullBlockWithoutReadingIt(t *testing.T) {
+	require := require.New(t)
+	store, err := NewMemStore(t)
+	require.NoError(err)
+
+	for n := idx.Block(0); n < 3; n++ {
+		builder := inter.NewBlockBuilder().WithNumber(uint64(n))
+		for i := range int(n) {
+			tx := types.NewTx(&types.LegacyTx{Nonce: uint64(n)*10 + uint64(i)})
+			store.evm.SetTx(tx.Hash(), tx)
+			builder.AddTransaction(tx, &types.Receipt{})
+		}
+		block := builder.Build()
+		store.SetBlock(n, block)
+		store.SetBlockIndex(block.Hash(), n)
+	}
+	setLatestBlockIndex(store, 2)
+	backend := &EthAPIBackend{svc: &Service{store: store}, state: &EvmStateReader{store: store}}
+
+	numbers := []rpc.BlockNumber{0, 1, 2, rpc.LatestBlockNumber}
+	headers := make([]*evmcore.EvmHeader, len(numbers))
+	for i, number := range numbers {
+		header, err := backend.HeaderByNumber(t.Context(), number)
+		require.NoError(err)
+		require.Nil(store.evm.GetCachedEvmBlock(idx.Block(header.Number.Uint64())), "block %d read with its transactions", number)
+		headers[i] = header
+	}
+	for i, number := range numbers {
+		block, err := backend.BlockByNumber(t.Context(), number)
+		require.NoError(err)
+		require.Equal(block.Header(), headers[i], "block %d", number)
+	}
+
+	header, err := backend.HeaderByNumber(t.Context(), 3)
+	require.NoError(err)
+	require.Nil(header)
 }
