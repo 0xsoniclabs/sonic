@@ -18,6 +18,7 @@ package account_freeze
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,8 +30,10 @@ import (
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	freeze_registry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/contract/driverauth100"
 	"github.com/0xsoniclabs/sonic/gossip/contract/sfc100"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
 	"github.com/0xsoniclabs/sonic/opera/contracts/sfc"
 	"github.com/0xsoniclabs/sonic/tests"
 	testbundles "github.com/0xsoniclabs/sonic/tests/bundles"
@@ -955,6 +958,85 @@ func TestAccountFreeze_AppliesOnlyWhileEnabledOnARunningNetwork(t *testing.T) {
 	receipt, err = net.Run(valueTransfer(t, net, sender, frozen.Address()))
 	require.NoError(t, err)
 	require.Equal(t, types.ReceiptStatusFailed, receipt.Status)
+}
+
+// TestAccountFreeze_FrozenDriverOwnerCanDisableTheFreeze ensures that freezing
+// the owner of the driver contracts does not take away control over the network
+// rules.
+func TestAccountFreeze_FrozenDriverOwnerCanDisableTheFreeze(t *testing.T) {
+	for name, ownerIsContract := range map[string]bool{"contract": true, "key with an EIP-7702 delegation": false} {
+		t.Run(name, func(t *testing.T) {
+			upgrades := opera.GetCantoUpgrades()
+			upgrades.AccountFreeze = true
+			net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
+				Upgrades: &upgrades,
+			})
+
+			client, err := net.GetClient()
+			require.NoError(t, err)
+			defer client.Close()
+			reg, err := freeze_registry.NewRegistry(freeze_registry.GetAddress(), client)
+			require.NoError(t, err)
+			driverAuth, err := driverauth100.NewContract(driverauth.ContractAddress, client)
+			require.NoError(t, err)
+			relayer := tests.MakeAccountWithBalance(t, net, big.NewInt(1e18))
+			run := func(tx types.TxData) uint64 {
+				receipt, err := net.Run(tests.CreateTransaction(t, net, tx, relayer))
+				require.NoError(t, err)
+				return receipt.Status
+			}
+
+			// freeze the owner, which runs the code of forwarder
+			forwarder := tests.MustDeployContract(t, net, payer.DeployPayer)
+			if ownerIsContract {
+				receipt, err := net.Apply(func(opts *bind.TransactOpts) (*types.Transaction, error) {
+					return driverAuth.TransferOwnership(opts, forwarder)
+				})
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+			}
+			owner, err := driverAuth.Owner(nil)
+			require.NoError(t, err)
+			freeze(t, net, reg, owner, true)
+			if !ownerIsContract {
+				key := net.GetSessionSponsor()
+				require.Equal(t, key.Address(), owner)
+				_, err := net.Send(valueTransfer(t, net, key, common.Address{0x1}))
+				require.ErrorContains(t, err, "account is frozen: "+owner.Hex()+" cannot send transactions")
+
+				nonce, err := client.NonceAt(t.Context(), owner, nil)
+				require.NoError(t, err)
+				auth, err := types.SignSetCode(key.PrivateKey, types.SetCodeAuthorization{
+					ChainID: *uint256.MustFromBig(net.GetChainId()), Address: forwarder, Nonce: nonce,
+				})
+				require.NoError(t, err)
+				require.Equal(t, types.ReceiptStatusSuccessful, run(&types.SetCodeTx{
+					To: common.Address{0x1}, Gas: 100_000, AuthList: []types.SetCodeAuthorization{auth},
+				}))
+			}
+
+			// payOwner has gas for the owner's code, so only the freeze fails it
+			payOwner := func() uint64 {
+				return run(&types.LegacyTx{To: &owner, Value: big.NewInt(1), Gas: 100_000})
+			}
+			require.Equal(t, types.ReceiptStatusFailed, payOwner())
+
+			// the relayer makes the owner call the driver
+			callDriver := func(method string, arg any) {
+				call := tests.MustGetMethodParameters(t, driverauth100.ContractMetaData, method, arg)
+				data := tests.MustGetMethodParameters(t, payer.PayerMetaData, "forward", driverauth.ContractAddress, call)
+				require.Equal(t, types.ReceiptStatusSuccessful, run(&types.LegacyTx{To: &owner, Data: data, Gas: 1_000_000}))
+			}
+			callDriver("updateNetworkRules", []byte(`{"Upgrades":{"AccountFreeze":false}}`))
+			callDriver("advanceEpochs", big.NewInt(1))
+
+			// each payment also produces a block, letting the epoch end
+			require.NoError(t, tests.WaitFor(t.Context(), func(context.Context) (bool, error) {
+				return payOwner() == types.ReceiptStatusSuccessful, nil
+			}))
+			require.False(t, tests.GetNetworkRules(t, net).Upgrades.AccountFreeze)
+		})
+	}
 }
 
 func TestAccountFreeze_RPCReportsTheFreezeAsReason(t *testing.T) {
