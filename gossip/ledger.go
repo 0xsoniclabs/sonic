@@ -56,7 +56,8 @@ type Head interface {
 	// Block returns the head block.
 	Block() *inter.Block
 
-	// BeginBlock opens the live state at the head's state root and starts
+	// BeginBlock opens the live state at the head's state root, stores the
+	// head's hash in the history storage contract (EIP-2935), and starts
 	// executing the next block on it, forwarding emitted logs to onNewLog.
 	// It panics if another block is still in progress. A successful call
 	// consumes the head; any later BeginBlock panics.
@@ -231,7 +232,7 @@ func (h *head) BeginBlock(
 		h.ledger.store.GetUpgradeHeights(),
 		idx.Block(number),
 	)
-	evmProcessor := h.ledger.evmModule.Start(
+	evmProcessor := h.ledger.evmModule.StartBlock(
 		idx.Block(number),
 		params.Time,
 		params.Epoch,

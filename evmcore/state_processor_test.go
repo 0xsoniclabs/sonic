@@ -114,8 +114,9 @@ func TestProcess_ReportsReceiptsOfProcessedTransactions(t *testing.T) {
 	)
 
 	tests := map[string]processFunction{
-		"bulk":        processor.Process,
-		"incremental": processor.process_iteratively,
+		"bulk":              processor.Process,
+		"transactions only": processor.ProcessTransactions,
+		"incremental":       processor.process_iteratively,
 	}
 
 	for name, process := range tests {

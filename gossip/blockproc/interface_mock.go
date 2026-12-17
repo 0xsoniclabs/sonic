@@ -498,3 +498,17 @@ func (mr *MockEVMMockRecorder) Start(blockNumber, blockTime, epoch, statedb, rea
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Start", reflect.TypeOf((*MockEVM)(nil).Start), blockNumber, blockTime, epoch, statedb, reader, onNewLog, net, evmCfg, prevrandao, metrics)
 }
+
+// StartBlock mocks base method.
+func (m *MockEVM) StartBlock(blockNumber idx.Block, blockTime inter.Timestamp, epoch idx.Epoch, statedb state.StateDB, reader evmcore.DummyChain, onNewLog func(*core_types.Log), net opera.Rules, evmCfg *params.ChainConfig, prevrandao common.Hash, metrics evmcore.BlockExecutionMetrics) EVMProcessor {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartBlock", blockNumber, blockTime, epoch, statedb, reader, onNewLog, net, evmCfg, prevrandao, metrics)
+	ret0, _ := ret[0].(EVMProcessor)
+	return ret0
+}
+
+// StartBlock indicates an expected call of StartBlock.
+func (mr *MockEVMMockRecorder) StartBlock(blockNumber, blockTime, epoch, statedb, reader, onNewLog, net, evmCfg, prevrandao, metrics any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartBlock", reflect.TypeOf((*MockEVM)(nil).StartBlock), blockNumber, blockTime, epoch, statedb, reader, onNewLog, net, evmCfg, prevrandao, metrics)
+}

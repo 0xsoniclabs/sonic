@@ -291,8 +291,7 @@ func testConsensusCallback_SingleProposer_HandlesBlockSkippingCorrectly(t *testi
 					},
 				}, 0, nil, nil)
 
-				evmModule.EXPECT().
-					Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).
+				expectEvmStart(store, evmModule).
 					DoAndReturn(func(_ idx.Block, blockTime inter.Timestamp, _ idx.Epoch, _, _, _, _, _, _, _ any) blockproc.EVMProcessor {
 						require.Equal(t, offset+test.blockTime, blockTime)
 						return evmProcessor
@@ -438,7 +437,7 @@ func testConsensusCallback_UsesBlockStartRulesAcrossEpochSealing(t *testing.T, u
 		},
 	}, 0, nil, nil)
 	evmModule := blockproc.NewMockEVM(ctrl)
-	evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
+	expectEvmStart(store, evmModule).Return(evmProcessor)
 
 	// Sealer reports that this block seals the epoch and returns the sealed
 	// epoch state carrying the changed rules.
@@ -723,7 +722,7 @@ func testConsensusCallback_UsesBlockStartRulesForReceiptOriginTracking(t *testin
 		&types.Receipt{TxHash: receiptTx.Hash(), Status: 1},
 	}, nil)
 	evmModule := blockproc.NewMockEVM(ctrl)
-	evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
+	expectEvmStart(store, evmModule).Return(evmProcessor)
 
 	sealer := blockproc.NewMockSealerProcessor(ctrl)
 	sealer.EXPECT().EpochSealing().Return(true)
@@ -883,7 +882,7 @@ func testConsensusCallback_AppliesTransactionPriorities(t *testing.T, upgrades o
 		},
 	}, 0, nil, nil)
 	evmModule := blockproc.NewMockEVM(ctrl)
-	evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
+	expectEvmStart(store, evmModule).Return(evmProcessor)
 
 	sealer := blockproc.NewMockSealerProcessor(ctrl)
 	sealer.EXPECT().EpochSealing().Return(false)
@@ -1059,7 +1058,7 @@ func TestConsensusCallback_FailedFinalize_TerminatesProcess(t *testing.T) {
 			evmProcessor.EXPECT().Execute(_any, _any, _any).Times(3)
 			evmProcessor.EXPECT().Finalize().Return(nil, 0, nil, fmt.Errorf("injected error"))
 			evmModule := blockproc.NewMockEVM(ctrl)
-			evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
+			expectEvmStart(store, evmModule).Return(evmProcessor)
 			proc := BlockProc{
 				EventsModule:     eventsModule,
 				SealerModule:     sealerModule,
@@ -2715,7 +2714,7 @@ func TestConsensusCallback_TxCausedBy_UsesOriginTxForCreatorLookupFromBrio(t *te
 			}, 0, types.Receipts{originReceipt, derivedReceipt}, nil)
 
 			evmModule := blockproc.NewMockEVM(ctrl)
-			evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
+			expectEvmStart(store, evmModule).Return(evmProcessor)
 
 			txTransactor := blockproc.NewMockTxTransactor(ctrl)
 			txTransactor.EXPECT().PopInternalTxs(_any, _any, _any, _any, _any).Return(types.Transactions{}).AnyTimes()
@@ -3039,4 +3038,15 @@ func runPreAndPostCanto(t *testing.T, pre opera.Upgrades, test func(*testing.T, 
 			test(t, upgrades)
 		})
 	}
+}
+
+// expectEvmStart expects the EVM to be started for the next block: through
+// StartBlock by the ledger (from Canto on), through Start before that.
+func expectEvmStart(store *Store, evmModule *blockproc.MockEVM) *gomock.Call {
+	start := evmModule.EXPECT().Start
+	if store.GetRules().Upgrades.Canto {
+		start = evmModule.EXPECT().StartBlock
+	}
+	_any := gomock.Any()
+	return start(_any, _any, _any, _any, _any, _any, _any, _any, _any, _any)
 }

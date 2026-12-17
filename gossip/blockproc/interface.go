@@ -98,4 +98,19 @@ type EVM interface {
 		prevrandao common.Hash,
 		metrics evmcore.BlockExecutionMetrics,
 	) EVMProcessor
+
+	// StartBlock is the same as Start, but stores the parent block hash
+	// (EIP-2935) once, right away, instead of in every Execute call.
+	StartBlock(
+		blockNumber idx.Block,
+		blockTime inter.Timestamp,
+		epoch idx.Epoch,
+		statedb state.StateDB,
+		reader evmcore.DummyChain,
+		onNewLog func(*core_types.Log),
+		net opera.Rules,
+		evmCfg *params.ChainConfig,
+		prevrandao common.Hash,
+		metrics evmcore.BlockExecutionMetrics,
+	) EVMProcessor
 }

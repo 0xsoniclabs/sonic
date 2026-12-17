@@ -28,8 +28,10 @@ import (
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -38,6 +40,7 @@ import (
 	"github.com/0xsoniclabs/sonic/gossip/blockproc"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/evmmodule"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
+	"github.com/0xsoniclabs/sonic/integration/makefakegenesis"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/logger"
@@ -126,7 +129,7 @@ func TestHead_BeginBlock_StartsEvmAndBlockBuilderFromParamsAndHead(t *testing.T)
 	var startedOn state.StateDB
 
 	evmProcessor := blockproc.NewMockEVMProcessor(ctrl)
-	evm.EXPECT().Start(
+	evm.EXPECT().StartBlock(
 		idx.Block(parent.Number+1), blockParams.Time, blockParams.Epoch, gomock.Any(), store,
 		gomock.Any(), blockParams.Rules, evmCfg, blockParams.PrevRandao, sonicFeaturesMetrics,
 	).DoAndReturn(func(
@@ -158,6 +161,97 @@ func TestHead_BeginBlock_StartsEvmAndBlockBuilderFromParamsAndHead(t *testing.T)
 	require.Equal(t, blockParams.Epoch, block.Epoch)
 	require.Equal(t, blockParams.PrevRandao, block.PrevRandao)
 	require.Equal(t, blockParams.GasLimit, block.GasLimit)
+}
+
+func TestHead_BeginBlock_StoresParentBlockHashBeforeAnyTransaction(t *testing.T) {
+	store := newInMemoryStoreWithGenesisData(t, opera.GetCantoUpgrades(), 1, 2)
+	head, err := NewLedger(store, evmmodule.New(), nil, false).Head()
+	require.NoError(t, err)
+	parent := head.Block()
+
+	executing, err := head.BeginBlock(BlockParams{
+		Time:       parent.Time + 1,
+		PrevRandao: common.Hash{1}, // Prague is not active without it
+		Rules:      store.GetRules(),
+	}, nil)
+	require.NoError(t, err)
+
+	const historyServeWindow = 8191 // EIP-2935
+	slot := common.BigToHash(new(big.Int).SetUint64(parent.Number % historyServeWindow))
+	require.Equal(t, parent.Hash(), executing.stateDB().GetState(params.HistoryStorageAddress, slot))
+}
+
+// TestExecutingBlock_Finalize_MatchesStoringParentHashPerBatch checks that the
+// ledger produces the same block as a processor storing the parent hash again
+// in each batch, also for transactions reading that hash and emitting logs.
+func TestExecutingBlock_Finalize_MatchesStoringParentHashPerBatch(t *testing.T) {
+	store := newInMemoryStoreWithGenesisData(t, opera.GetCantoUpgrades(), 1, 2)
+	head, err := NewLedger(store, evmmodule.New(), nil, false).Head()
+	require.NoError(t, err)
+	parent := head.Block()
+	rules := store.GetRules()
+	blockParams := BlockParams{
+		Time:                     parent.Time + 1,
+		Epoch:                    2,
+		PrevRandao:               common.Hash{1}, // Prague is not active without it
+		GasLimit:                 rules.Blocks.MaxBlockGas,
+		UserTransactionsGasLimit: rules.Blocks.MaxBlockGas,
+		Rules:                    rules,
+	}
+	key := makefakegenesis.FakeKey(1)
+	signer := types.LatestSignerForChainID(new(big.Int).SetUint64(rules.NetworkID))
+	txs := types.Transactions{
+		types.MustSignNewTx(key, signer, &types.LegacyTx{
+			To:       &params.HistoryStorageAddress,
+			Gas:      100_000,
+			GasPrice: big.NewInt(1e12),
+			Data:     common.BigToHash(new(big.Int).SetUint64(parent.Number)).Bytes(),
+		}),
+		types.MustSignNewTx(key, signer, &types.LegacyTx{
+			Nonce:    1,
+			Gas:      100_000,
+			GasPrice: big.NewInt(1e12),
+			Data:     []byte{byte(vm.PUSH1), 0, byte(vm.PUSH1), 0, byte(vm.LOG0)}, // emits an empty log
+		}),
+	}
+
+	var gotLogs, wantLogs []*core_types.Log
+	executing, err := head.BeginBlock(blockParams, func(l *core_types.Log) { gotLogs = append(gotLogs, l) })
+	require.NoError(t, err)
+	executing.runInternal(nil)
+	executing.runInternal(nil)
+	executing.Run(txs)
+	finalized, err := executing.Finalize()
+	require.NoError(t, err)
+	got := finalized.Candidate()
+
+	reference := newInMemoryStoreWithGenesisData(t, opera.GetCantoUpgrades(), 1, 2)
+	require.Equal(t, parent.Hash(), reference.GetLatestBlock().Hash())
+	statedb, err := reference.GetLiveStateDb(hash.Hash(parent.StateRoot))
+	require.NoError(t, err)
+	number := idx.Block(parent.Number + 1)
+	evmCfg := opera.CreateTransientEvmChainConfig(rules.NetworkID, reference.GetUpgradeHeights(), number)
+	processor := evmmodule.New().Start(
+		number, blockParams.Time, blockParams.Epoch, statedb, reference,
+		func(l *core_types.Log) { wantLogs = append(wantLogs, l) },
+		rules, evmCfg, blockParams.PrevRandao, nil,
+	)
+	for _, batch := range []types.Transactions{nil, nil, txs} {
+		processor.Execute(batch, blockParams.GasLimit, math.MaxUint64)
+	}
+	want, _, receipts, err := processor.Finalize()
+	require.NoError(t, err)
+
+	require.Len(t, receipts, 2)
+	require.Equal(t, types.ReceiptStatusSuccessful, receipts[0].Status)
+	require.Len(t, wantLogs, 1)
+	require.Equal(t, wantLogs, gotLogs)
+	require.Equal(t, want.Root, got.Block.StateRoot)
+	require.Equal(t, want.GasUsed, got.Block.GasUsed)
+	require.Equal(t,
+		types.DeriveSha(receipts, trie.NewStackTrie(nil)),
+		types.DeriveSha(got.Receipts, trie.NewStackTrie(nil)),
+	)
 }
 
 func TestHead_BeginBlock_FailedPrecondition_ReportsErrorWithoutConsumingHead(t *testing.T) {
@@ -213,7 +307,7 @@ func TestHead_BeginBlock_FailedPrecondition_ReportsErrorWithoutConsumingHead(t *
 			store.EXPECT().GetLatestBlock().Return(block)
 			store.EXPECT().GetLiveStateDb(hash.Hash(block.StateRoot))
 			store.EXPECT().GetUpgradeHeights()
-			evm.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+			evm.EXPECT().StartBlock(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
 				gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
 			_, err = head.BeginBlock(BlockParams{Time: block.Time + 1}, nil)
 			require.NoError(t, err)
