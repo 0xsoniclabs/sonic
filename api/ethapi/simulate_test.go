@@ -1048,6 +1048,21 @@ func TestSetCallPriceDefaults_SetsLegacyGasPriceWhenNoBaseFee(t *testing.T) {
 	require.Nil(t, call.MaxPriorityFeePerGas)
 }
 
+func TestActivePrecompiles_IncludesThePrecompilesSonicAdds(t *testing.T) {
+	added := common.HexToAddress("0x5c00")
+	identity := vm.PrecompiledContractsHomestead[common.BytesToAddress([]byte{4})]
+	sim := newSimulator()
+	sim.rules.vmConfig.Precompiles = vm.PrecompiledContracts{added: identity}
+
+	precompiles := sim.activePrecompiles(sim.base)
+
+	require.Equal(t, identity, precompiles[added])
+	require.Contains(t, precompiles, common.BytesToAddress([]byte{1}))
+	delete(precompiles, added)
+	require.Contains(t, sim.rules.vmConfig.Precompiles, added,
+		"state overrides must not change the precompiles of the network")
+}
+
 func TestSanitizeCall_SetsChainIDWhenMissing(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockState := state.NewMockStateDB(ctrl)
