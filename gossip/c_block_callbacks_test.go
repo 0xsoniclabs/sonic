@@ -281,6 +281,7 @@ func TestConsensusCallback_SingleProposer_HandlesBlockSkippingCorrectly(t *testi
 						BaseFee: big.NewInt(0),
 						TxHash:  common.Hash{1, 2, 3},
 					},
+					Transactions: types.Transactions{},
 				}, 0, nil)
 
 				evmModule := blockproc.NewMockEVM(ctrl)
@@ -428,6 +429,7 @@ func TestConsensusCallback_UsesBlockStartRulesAcrossEpochSealing(t *testing.T) {
 			BaseFee: big.NewInt(0),
 			TxHash:  common.Hash{1, 2, 3},
 		},
+		Transactions: types.Transactions{},
 	}, 0, nil)
 	evmModule := blockproc.NewMockEVM(ctrl)
 	evmModule.EXPECT().Start(_any, _any, _any, _any, _any, _any, _any, _any).Return(evmProcessor)
