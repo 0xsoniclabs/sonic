@@ -98,6 +98,26 @@ func TestStateDB_RevertToSnapshot_RestoresFrozenMoveAndState(t *testing.T) {
 	}
 }
 
+func TestStateDB_CheckCall_RejectsCallsThatMovedFrozenFunds(t *testing.T) {
+	tests := map[string]struct {
+		before, after string
+		want          []byte
+	}{
+		"no move":              {"", "", nil},
+		"move in the call":     {"", moveS, frozenRevertData(moveS)},
+		"move before the call": {moveS, moveS, nil},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, _ := newState(t)
+			db.frozenMove = test.before
+			snapshot := db.Snapshot()
+			db.frozenMove = test.after
+			require.Equal(t, test.want, db.CheckCall(snapshot))
+		})
+	}
+}
+
 func TestStateDB_AddBalance_TracksFrozenMoves(t *testing.T) {
 	tests := map[string]struct {
 		account    common.Address

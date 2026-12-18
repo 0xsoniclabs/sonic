@@ -53,6 +53,16 @@ func (s *StateDB) RevertToSnapshot(id int) {
 	s.frozenMove = s.frozenMoveAt[id]
 }
 
+// CheckCall returns the revert data of a call that started at snapshot if it
+// moved frozen funds, and nil otherwise. After an earlier move it returns nil too,
+// as the call that made that move fails and undoes this one.
+func (s *StateDB) CheckCall(snapshot int) (revertData []byte) {
+	if s.frozenMove != "" && s.frozenMoveAt[snapshot] == "" {
+		return frozenRevertData(s.frozenMove)
+	}
+	return nil
+}
+
 // --- native token transfers ---
 // AddBalance and SubBalance track every non-zero balance change of a frozen
 // account.
