@@ -18,7 +18,6 @@ package evmstore
 
 import (
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
-	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
 )
@@ -32,9 +31,11 @@ func (s *Store) GetCachedEvmBlock(n idx.Block) *evmcore.EvmBlock {
 	return c.(*evmcore.EvmBlock)
 }
 
+// SetCachedEvmBlock caches a block read with its transactions. A block read
+// without them has no transaction list, and is refused: its header carries the
+// transactions root all the same, so only the list tells the two apart.
 func (s *Store) SetCachedEvmBlock(n idx.Block, b *evmcore.EvmBlock) {
-	var empty = common.Hash{}
-	if b.TxHash == empty {
+	if b.Transactions == nil {
 		panic("You have to cache only completed blocks (with txs)")
 	}
 	s.cache.EvmBlocks.Add(n, b, uint(b.EstimateSize()))
