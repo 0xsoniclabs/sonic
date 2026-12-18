@@ -31,12 +31,19 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/rpc"
 
+	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	"github.com/0xsoniclabs/sonic/topicsdb"
 )
 
 //go:generate mockgen -source=filter.go -package=filters -destination=filter_mock.go
+
+// The messages are the ones used in go-ethereum to stay compatible during testing.
+var (
+	errInvalidBlockRange    = ethapi.NewInvalidParamsError("invalid block range params")
+	errBlockRangeIntoFuture = ethapi.NewInvalidParamsError("block range extends beyond current head block")
+)
 
 type Backend interface {
 	HeaderByNumber(ctx context.Context, blockNr rpc.BlockNumber) (*evmcore.EvmHeader, error)
@@ -164,11 +171,14 @@ func (f *Filter) fetchLogsFromBlockRange(ctx context.Context, logs []*types.Log)
 	head := idx.Block(header.Number.Uint64())
 
 	begin := f.resolveBound(f.begin, head)
+	end := f.resolveBound(f.end, head)
+	if begin > end {
+		return nil, errInvalidBlockRange
+	}
 	// The log index is written before the head advances; blocks beyond it are
 	// not published yet.
-	end := min(f.resolveBound(f.end, head), head)
-	if begin > end {
-		return nil, nil
+	if end > head {
+		return nil, errBlockRangeIntoFuture
 	}
 
 	if isEmpty(f.topics) && len(f.addresses) == 0 {

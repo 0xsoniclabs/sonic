@@ -927,14 +927,14 @@ type StorageResult struct {
 // When the block parameter is omitted, it defaults to the latest block.
 func (s *PublicBlockChainAPI) GetProof(ctx context.Context, address common.Address, storageKeys []string, blockNrOrHash *rpc.BlockNumberOrHash) (*AccountResult, error) {
 	if len(storageKeys) > maxGetProofKeys {
-		return nil, invalidParamsError(fmt.Sprintf("too many storage keys requested (max %d, got %d)", maxGetProofKeys, len(storageKeys)))
+		return nil, NewInvalidParamsError(fmt.Sprintf("too many storage keys requested (max %d, got %d)", maxGetProofKeys, len(storageKeys)))
 	}
 	// Decode all keys up front so invalid input is rejected before any state access.
 	keys := make([]common.Hash, len(storageKeys))
 	for i, key := range storageKeys {
 		decoded, err := decodeStorageKey(key)
 		if err != nil {
-			return nil, invalidParamsError(fmt.Sprintf("%v: %q", err, key))
+			return nil, NewInvalidParamsError(fmt.Sprintf("%v: %q", err, key))
 		}
 		keys[i] = decoded
 	}
@@ -1911,7 +1911,7 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 // useful to execute and retrieve values.
 func (s *PublicBlockChainAPI) SimulateV1(ctx context.Context, opts simOpts, blockNrOrHash *rpc.BlockNumberOrHash) ([]*simBlockResult, error) {
 	if len(opts.BlockStateCalls) == 0 {
-		return nil, simInvalidParamsError()
+		return nil, NewInvalidParamsError("empty input")
 	}
 	if len(opts.BlockStateCalls) > maxSimulateBlocks {
 		return nil, simClientLimitExceededError("too many blocks")

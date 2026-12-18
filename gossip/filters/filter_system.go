@@ -21,10 +21,10 @@ package filters
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
+	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/evmcore"
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -209,7 +209,7 @@ func (es *EventSystem) SubscribeLogs(crit ethereum.FilterQuery, logs chan []*typ
 	// Delivery reads a negative bound as open, which is right for `earliest`
 	// as the lower bound only.
 	if to == rpc.EarliestBlockNumber {
-		return nil, errors.New("earliest is not supported as toBlock of a log filter")
+		return nil, ethapi.NewInvalidParamsError("earliest is not supported as toBlock of a log filter")
 	}
 	if from == rpc.EarliestBlockNumber {
 		from = rpc.BlockNumber(es.backend.HistoryPruningCutoff())
@@ -235,7 +235,7 @@ func (es *EventSystem) SubscribeLogs(crit ethereum.FilterQuery, logs chan []*typ
 	if from >= 0 && to == rpc.LatestBlockNumber {
 		return es.subscribeLogs(crit, logs), nil
 	}
-	return nil, fmt.Errorf("invalid from and to block combination: from > to")
+	return nil, errInvalidBlockRange
 }
 
 // subscribeMinedPendingLogs creates a subscription that returned mined and
