@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/gossip/emitter"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -402,4 +403,76 @@ func TestEthApiBackend_GetHeads_ReportsUnavailableHeadsWhileEpochStoreLagsBehind
 		_, err = backend.GetHeads(t.Context(), rpc.PendingBlockNumber)
 	})
 	require.ErrorIs(t, err, errHeadsUnavailable)
+}
+
+func TestEthApiBackend_HeaderByNumber_MatchesTheFullBlockWithoutReadingIt(t *testing.T) {
+	require := require.New(t)
+	store, err := NewMemStore(t)
+	require.NoError(err)
+
+	for n := idx.Block(0); n < 3; n++ {
+		builder := inter.NewBlockBuilder().WithNumber(uint64(n))
+		for i := range int(n) {
+			tx := types.NewTx(&types.LegacyTx{Nonce: uint64(n)*10 + uint64(i)})
+			store.evm.SetTx(tx.Hash(), tx)
+			builder.AddTransaction(tx, &types.Receipt{})
+		}
+		block := builder.Build()
+		store.SetBlock(n, block)
+		store.SetBlockIndex(block.Hash(), n)
+	}
+	setLatestBlockIndex(store, 2)
+	backend := &EthAPIBackend{svc: &Service{store: store}, state: &EvmStateReader{store: store}}
+
+	numbers := []rpc.BlockNumber{0, 1, 2, rpc.LatestBlockNumber}
+	headers := make([]*evmcore.EvmHeader, len(numbers))
+	for i, number := range numbers {
+		header, err := backend.HeaderByNumber(t.Context(), number)
+		require.NoError(err)
+		require.Nil(store.evm.GetCachedEvmBlock(idx.Block(header.Number.Uint64())), "block %d read with its transactions", number)
+		headers[i] = header
+	}
+	for i, number := range numbers {
+		block, err := backend.BlockByNumber(t.Context(), number)
+		require.NoError(err)
+		require.Equal(block.Header(), headers[i], "block %d", number)
+	}
+
+	header, err := backend.HeaderByNumber(t.Context(), 3)
+	require.NoError(err)
+	require.Nil(header)
+}
+
+func TestEthApiBackend_ResolveRpcBlockNumberOrHash_ResolvesNumbersTagsAndHashes(t *testing.T) {
+	store, err := NewMemStore(t)
+	require.NoError(t, err)
+	setLatestBlockIndex(store, 42)
+	known := common.Hash{1}
+	store.SetBlockIndex(known, 7)
+	backend := &EthAPIBackend{svc: &Service{store: store}, state: &EvmStateReader{store: store}}
+
+	tests := map[string]struct {
+		selector rpc.BlockNumberOrHash
+		want     idx.Block
+	}{
+		"number":    {rpc.BlockNumberOrHashWithNumber(5), 5},
+		"latest":    {rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber), 42},
+		"pending":   {rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber), 42},
+		"safe":      {rpc.BlockNumberOrHashWithNumber(rpc.SafeBlockNumber), 42},
+		"finalized": {rpc.BlockNumberOrHashWithNumber(rpc.FinalizedBlockNumber), 42},
+		"earliest":  {rpc.BlockNumberOrHashWithNumber(rpc.EarliestBlockNumber), 0},
+		"hash":      {rpc.BlockNumberOrHashWithHash(known, false), 7},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := backend.ResolveRpcBlockNumberOrHash(t.Context(), test.selector)
+			require.NoError(t, err)
+			require.Equal(t, test.want, got)
+		})
+	}
+
+	_, err = backend.ResolveRpcBlockNumberOrHash(t.Context(), rpc.BlockNumberOrHashWithHash(common.Hash{2}, false))
+	require.ErrorContains(t, err, "block not found")
+	_, err = backend.ResolveRpcBlockNumberOrHash(t.Context(), rpc.BlockNumberOrHash{})
+	require.ErrorContains(t, err, "unknown header selector")
 }

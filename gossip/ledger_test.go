@@ -558,7 +558,7 @@ func TestExecutingBlock_FinalizeAndCommit_KeepTheStartTime(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	evmProcessor := blockproc.NewMockEVMProcessor(gomock.NewController(t))
-	evmProcessor.EXPECT().Finalize().Return(&evmcore.EvmBlock{EvmHeader: evmcore.EvmHeader{TxHash: common.Hash{1}, BaseFee: big.NewInt(0)}}, 0, nil, nil)
+	evmProcessor.EXPECT().Finalize().Return(&evmcore.EvmBlock{EvmHeader: evmcore.EvmHeader{TxHash: common.Hash{1}, BaseFee: big.NewInt(0)}, Transactions: types.Transactions{}}, 0, nil, nil)
 	start := time.Unix(1, 0)
 	executing := &executingBlock{ledger: &ledger{store: store}, evmProcessor: evmProcessor, blockBuilder: inter.NewBlockBuilder(), start: start}
 
@@ -673,7 +673,7 @@ func TestFinalizedBlock_Commit_SecondCall_Panics(t *testing.T) {
 		ledger: &ledger{store: store},
 		candidate: &BlockCandidate{
 			Block:    inter.NewBlockBuilder().Build(),
-			EvmBlock: &evmcore.EvmBlock{EvmHeader: evmcore.EvmHeader{TxHash: common.Hash{1}}},
+			EvmBlock: &evmcore.EvmBlock{EvmHeader: evmcore.EvmHeader{TxHash: common.Hash{1}}, Transactions: types.Transactions{}},
 		},
 	}
 
