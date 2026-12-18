@@ -27,6 +27,26 @@ For optimal compatibility and stability, it is recommended to use the most recen
 
 ### Fixed
 
+## [2.2.9] - 18 December 2026
+
+Version 2.2.9 aligns several RPC methods with go-ethereum and improves their performance and stability. Upgrading is recommended for node operators who serve RPC requests.
+
+### Changed
+
+- `eth_getBalance`, `eth_getAccount`, `eth_getProof`, `eth_getCode`, `eth_getStorageAt`, `eth_call` and `eth_getTransactionCount` default an omitted block parameter to `latest`.
+- `earliest` in `eth_getLogs`, `eth_newFilter` and logs subscriptions now refers to the oldest block whose logs the node retains.
+- `eth_getLogs` and `eth_getFilterLogs` reject a `fromBlock` above `toBlock` with -32602 `invalid block range params`, and a `toBlock` above the head with -32602 `block range extends beyond current head block`, as go-ethereum does. `eth_newFilter` rejects a `fromBlock` above `toBlock` with the same error.
+- `BLOCKHASH` in `eth_call` with block overrides, `debug_traceCall` and `eth_simulateV1` no longer reads the transactions of every block it looks up, which made calls looking up many block hashes slow.
+- Moved the default boot nodes of Sonic mainnet and testnet to the `soniclabs.network` domain. Their node keys and port are unchanged.
+
+### Fixed
+
+- Fixed a validator starting without reporting an error after three wrong passwords for its key.
+- Fixed `eth_call` and `debug_traceCall` computing the gas price from the base block's fee instead of an overridden `baseFee`.
+- Fixed `eth_config` resolving active precompiles and encoding `blobSchedule`.
+- Fixed a data race between logs subscriptions and `eth_getFilterChanges`.
+- Fixed a data race at shutdown.
+
 ## [2.2.8] - 27 November 2026
 
 Version 2.2.8 improves input validation of the RPC interface. Upgrading is recommended for node operators who serve public RPC endpoints.
