@@ -442,3 +442,37 @@ func TestEthApiBackend_HeaderByNumber_MatchesTheFullBlockWithoutReadingIt(t *tes
 	require.NoError(err)
 	require.Nil(header)
 }
+
+func TestEthApiBackend_ResolveRpcBlockNumberOrHash_ResolvesNumbersTagsAndHashes(t *testing.T) {
+	store, err := NewMemStore(t)
+	require.NoError(t, err)
+	setLatestBlockIndex(store, 42)
+	known := common.Hash{1}
+	store.SetBlockIndex(known, 7)
+	backend := &EthAPIBackend{svc: &Service{store: store}, state: &EvmStateReader{store: store}}
+
+	tests := map[string]struct {
+		selector rpc.BlockNumberOrHash
+		want     idx.Block
+	}{
+		"number":    {rpc.BlockNumberOrHashWithNumber(5), 5},
+		"latest":    {rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber), 42},
+		"pending":   {rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber), 42},
+		"safe":      {rpc.BlockNumberOrHashWithNumber(rpc.SafeBlockNumber), 42},
+		"finalized": {rpc.BlockNumberOrHashWithNumber(rpc.FinalizedBlockNumber), 42},
+		"earliest":  {rpc.BlockNumberOrHashWithNumber(rpc.EarliestBlockNumber), 0},
+		"hash":      {rpc.BlockNumberOrHashWithHash(known, false), 7},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := backend.ResolveRpcBlockNumberOrHash(t.Context(), test.selector)
+			require.NoError(t, err)
+			require.Equal(t, test.want, got)
+		})
+	}
+
+	_, err = backend.ResolveRpcBlockNumberOrHash(t.Context(), rpc.BlockNumberOrHashWithHash(common.Hash{2}, false))
+	require.ErrorContains(t, err, "block not found")
+	_, err = backend.ResolveRpcBlockNumberOrHash(t.Context(), rpc.BlockNumberOrHash{})
+	require.ErrorContains(t, err, "unknown header selector")
+}

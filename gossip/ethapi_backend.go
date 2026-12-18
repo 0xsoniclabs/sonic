@@ -105,14 +105,7 @@ func (b *EthAPIBackend) HistoryPruningCutoff() uint64 {
 // This function doesn't check for block number range validity.
 func (b *EthAPIBackend) ResolveRpcBlockNumberOrHash(ctx context.Context, blockNrOrHash rpc.BlockNumberOrHash) (idx.Block, error) {
 	if number, ok := blockNrOrHash.Number(); ok {
-		latest := idx.Block(b.state.CurrentBlock().NumberU64())
-		if isLatestBlockNumber(number) {
-			return latest, nil
-		} else if number == rpc.EarliestBlockNumber {
-			return idx.Block(b.HistoryPruningCutoff()), nil
-		} else {
-			return idx.Block(number), nil
-		}
+		return idx.Block(b.resolveBlockNumber(number)), nil
 	} else if h, ok := blockNrOrHash.Hash(); ok {
 		index := b.svc.store.GetBlockIndex(hash.Event(h))
 		if index == nil {
