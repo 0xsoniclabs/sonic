@@ -443,14 +443,16 @@ func TestFilter_FilterLogs_ReturnsCorrectedTransactionIndexes(t *testing.T) {
 			return txs[f]
 		}).AnyTimes()
 
+	// The head is block 2, the last block the logs above are taken from, so that
+	// the filtered ranges below do not extend beyond it.
 	backend.EXPECT().HeaderByNumber(gomock.Any(), gomock.Any()).
 		Return(&evmcore.EvmHeader{
-			Number: big.NewInt(1),
+			Number: big.NewInt(2),
 		}, nil,
 		).AnyTimes()
 	backend.EXPECT().HeaderByHash(gomock.Any(), gomock.Any()).
 		Return(&evmcore.EvmHeader{
-			Number: big.NewInt(1),
+			Number: big.NewInt(2),
 		}, nil,
 		).AnyTimes()
 	backend.EXPECT().GetLogs(gomock.Any(), gomock.Any()).Return([][]*types.Log{logs}, nil).AnyTimes()
@@ -601,8 +603,9 @@ func TestFilter_FilterLogs_HandlesMalformedQueries(t *testing.T) {
 		expectedError error
 	}{
 		"invalid block range, begin > end": {
-			begin: 2,
-			end:   1,
+			begin:         2,
+			end:           1,
+			expectedError: errInvalidBlockRange,
 		},
 		"invalid block range, begin < 0": {
 			begin:         -2,
@@ -776,21 +779,22 @@ func TestFilter_IndexedLogs_AcceptsAnyQueryIfThereAreNoLimits(t *testing.T) {
 	}
 }
 
-func TestFilter_Logs_RangeIsClampedToHead(t *testing.T) {
+func TestFilter_Logs_RangeBeyondHeadIsRejectedWithoutQueryingTheIndex(t *testing.T) {
 	const head = idx.Block(5)
 
+	// The log index is written before the head advances, so blocks beyond the
+	// head must not be read. The mocks have no expectations for the index, so
+	// any access to it fails the test.
 	ctrl := gomock.NewController(t)
 	backend := NewMockBackend(ctrl)
-	index := topicsdb.NewMockIndex(ctrl)
 	backend.EXPECT().HeaderByNumber(gomock.Any(), rpc.LatestBlockNumber).
 		Return(&evmcore.EvmHeader{Number: big.NewInt(int64(head))}, nil)
-	backend.EXPECT().EvmLogIndex().Return(index)
-	index.EXPECT().FindInBlocks(gomock.Any(), idx.Block(0), head, gomock.Any(), gomock.Any())
 
 	filter, err := NewRangeFilter(backend, testConfig(), 0, int64(head)+10, []common.Address{{0x42}}, nil, 0)
 	require.NoError(t, err)
-	_, err = filter.Logs(t.Context())
-	require.NoError(t, err)
+	logs, err := filter.Logs(t.Context())
+	require.ErrorIs(t, err, errBlockRangeIntoFuture)
+	require.Nil(t, logs)
 }
 
 func TestFilter_Logs_ResolvesRangeBounds(t *testing.T) {

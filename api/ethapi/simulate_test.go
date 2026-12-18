@@ -1121,9 +1121,10 @@ func TestSimulateV1_RejectsEmptyBlockStateCalls(t *testing.T) {
 
 	_, err := api.SimulateV1(context.Background(), simOpts{}, nil)
 
-	simTxError, ok := err.(*simInvalidTxError)
-	require.True(t, ok)
-	require.Equal(t, errCodeInvalidParams, simTxError.ErrorCode())
+	var rpcErr rpc.Error
+	require.ErrorAs(t, err, &rpcErr)
+	require.Equal(t, errCodeInvalidParams, rpcErr.ErrorCode())
+	require.ErrorContains(t, err, "empty input")
 }
 
 func TestSimulateV1_RejectsTooManyBlockStateCalls(t *testing.T) {
