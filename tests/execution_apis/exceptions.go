@@ -88,14 +88,6 @@ var exceptions = map[string]exception{
 	"eth_simulateV1":         {kind: skipped, reason: "most vectors fail, to be triaged; a common difference is baseFeePerGas"},
 
 	// --- Known Sonic bugs, tracked ---
-	"eth_getLogs/filter-error-future-block-range.io": {
-		kind: knownFailure, reason: "block range errors are not reported as invalid params",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1166",
-	},
-	"eth_getLogs/filter-error-reversed-block-range.io": {
-		kind: knownFailure, reason: "block range errors are not reported as invalid params",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1166",
-	},
 	"eth_getBlockByNumber/get-block-shanghai-fork.io": {
 		kind: knownFailure, reason: "block JSON misses the withdrawals field",
 		tracking: "TODO: open issue",
