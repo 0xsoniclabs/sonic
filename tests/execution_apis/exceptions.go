@@ -96,25 +96,17 @@ var exceptions = map[string]exception{
 		kind: knownFailure, reason: "block range errors are not reported as invalid params",
 		tracking: "https://github.com/0xsoniclabs/sonic/pull/1166",
 	},
-	"eth_getBlockByNumber/get-block-london-fork.io": {
-		kind: knownFailure, reason: "header fields (difficulty, withdrawals, ...) are not reported",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1184",
-	},
 	"eth_getBlockByNumber/get-block-shanghai-fork.io": {
-		kind: knownFailure, reason: "header fields (difficulty, withdrawals, ...) are not reported",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1184",
+		kind: knownFailure, reason: "block JSON misses the withdrawals field",
+		tracking: "TODO: open issue",
 	},
 	"eth_getBlockByNumber/get-block-cancun-fork.io": {
-		kind: knownFailure, reason: "header fields (difficulty, withdrawals, ...) are not reported",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1184",
+		kind: knownFailure, reason: "block JSON misses the withdrawals field",
+		tracking: "TODO: open issue",
 	},
 	"eth_getBlockByNumber/get-block-prague-fork.io": {
-		kind: knownFailure, reason: "header fields (difficulty, withdrawals, ...) are not reported",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1184",
-	},
-	"eth_getBlockByNumber/get-genesis.io": {
-		kind: knownFailure, reason: "difficulty is reported as constant 0",
-		tracking: "https://github.com/0xsoniclabs/sonic/pull/1184",
+		kind: knownFailure, reason: "block JSON misses the withdrawals field",
+		tracking: "TODO: open issue",
 	},
 	"eth_call/call-callenv.io": {
 		kind: knownFailure, reason: "BASEFEE is the block's in a call without a gas price, instead of zero",
