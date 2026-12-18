@@ -106,14 +106,7 @@ func (b *EthAPIBackend) HistoryPruningCutoff() uint64 {
 // This function doesn't check for block number range validity.
 func (b *EthAPIBackend) ResolveRpcBlockNumberOrHash(ctx context.Context, blockNrOrHash rpc.BlockNumberOrHash) (idx.Block, error) {
 	if number, ok := blockNrOrHash.Number(); ok {
-		latest := idx.Block(b.state.CurrentBlock().NumberU64())
-		if isLatestBlockNumber(number) {
-			return latest, nil
-		} else if number == rpc.EarliestBlockNumber {
-			return idx.Block(b.HistoryPruningCutoff()), nil
-		} else {
-			return idx.Block(number), nil
-		}
+		return idx.Block(b.resolveBlockNumber(number)), nil
 	} else if h, ok := blockNrOrHash.Hash(); ok {
 		index := b.svc.store.GetBlockIndex(hash.Event(h))
 		if index == nil {
@@ -125,12 +118,9 @@ func (b *EthAPIBackend) ResolveRpcBlockNumberOrHash(ctx context.Context, blockNr
 }
 
 // HeaderByNumber returns evm block header by its number, or nil if not exists.
+// It does not read the block's transactions.
 func (b *EthAPIBackend) HeaderByNumber(ctx context.Context, number rpc.BlockNumber) (*evmcore.EvmHeader, error) {
-	blk, err := b.BlockByNumber(ctx, number)
-	if blk == nil || err != nil {
-		return nil, err
-	}
-	return blk.Header(), err
+	return b.state.Header(common.Hash{}, b.resolveBlockNumber(number)), nil
 }
 
 // HeaderByHash returns evm block header by its (atropos) hash, or nil if not exists.
@@ -144,17 +134,18 @@ func (b *EthAPIBackend) HeaderByHash(ctx context.Context, h common.Hash) (*evmco
 
 // BlockByNumber returns evm block by its number, or nil if not exists.
 func (b *EthAPIBackend) BlockByNumber(ctx context.Context, number rpc.BlockNumber) (*evmcore.EvmBlock, error) {
-	// Otherwise, resolve and return the block
-	var blk *evmcore.EvmBlock
-	if isLatestBlockNumber(number) {
-		blk = b.state.CurrentBlock()
-	} else if number == rpc.EarliestBlockNumber {
-		blk = b.state.Block(common.Hash{}, b.HistoryPruningCutoff())
-	} else {
-		n := uint64(number.Int64())
-		blk = b.state.Block(common.Hash{}, n)
+	return b.state.Block(common.Hash{}, b.resolveBlockNumber(number)), nil
+}
+
+// resolveBlockNumber turns a block number or tag into the number it names.
+func (b *EthAPIBackend) resolveBlockNumber(number rpc.BlockNumber) uint64 {
+	switch {
+	case isLatestBlockNumber(number):
+		return uint64(b.svc.store.GetLatestBlockIndex())
+	case number == rpc.EarliestBlockNumber:
+		return b.HistoryPruningCutoff()
 	}
-	return blk, nil
+	return uint64(number.Int64())
 }
 
 // isLatestBlockNumber returns true if the block number is latest, pending, finalized or safe
