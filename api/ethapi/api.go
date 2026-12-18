@@ -1590,6 +1590,9 @@ func RPCMarshalBlock(block *evmcore.EvmBlock, receipts types.Receipts, inclTx bo
 		EvmHeaderJson: block.Header().ToJson(receipts),
 		Size:          &size,
 	}
+	if block.WithdrawalsHash != nil {
+		json.Withdrawals = &types.Withdrawals{}
+	}
 
 	if inclTx {
 		formatTx := func(tx *types.Transaction) (interface{}, error) {
