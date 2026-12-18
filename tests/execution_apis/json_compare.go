@@ -142,10 +142,16 @@ func (c comparator) compareObjects(path string, expected, actual map[string]inte
 			if c.isAcceptedPreByzantiumRoot(key, expected, actual) {
 				continue
 			}
+			if c.isAcceptedMissingHeaderField(key, expected) {
+				continue
+			}
 			errs = append(errs, fmt.Sprintf("at %s: missing key %q", pathOrRoot(path), key))
 			continue
 		}
 		if c.isAcceptedPreByzantiumReceiptsRoot(key, expected) {
+			continue
+		}
+		if c.isAcceptedPoWDifficulty(key, expected, actual) {
 			continue
 		}
 		if err := c.compareValues(childPath, expVal, actVal); err != nil {
@@ -218,6 +224,61 @@ func (c comparator) isAcceptedPreByzantiumReceiptsRoot(key string, expected map[
 		return false
 	}
 	return number.Cmp(c.opts.ByzantiumBlock) < 0
+}
+
+// isAcceptedPoWDifficulty reports whether a differing "difficulty" is the
+// known, accepted consequence of Sonic having no proof of work rather than a
+// defect. Sonic reports a difficulty of 0 for every block, while the blocks
+// mined with proof of work on the chain the test vectors were recorded from
+// carry their own difficulty. The tolerance holds only where that reasoning
+// does:
+//
+//   - the key is "difficulty",
+//   - the surrounding expected object is a block,
+//   - the expected difficulty is not zero, so the block was mined,
+//   - the actual difficulty is "0x0".
+//
+// A post-merge block, whose expected difficulty is zero, must still match, and
+// any other reported difficulty is still a failure.
+func (c comparator) isAcceptedPoWDifficulty(key string, expected, actual map[string]interface{}) bool {
+	if key != "difficulty" || !isBlockObject(expected) {
+		return false
+	}
+	if actual[key] != "0x0" {
+		return false
+	}
+	want, ok := expected[key].(string)
+	if !ok {
+		return false
+	}
+	difficulty, err := hexutil.DecodeBig(want)
+	if err != nil {
+		return false
+	}
+	return difficulty.Sign() != 0
+}
+
+// isAcceptedMissingHeaderField reports whether a key missing from a block is a
+// header field Sonic does not report by design rather than a defect.
+//
+// "parentBeaconBlockRoot" (Cancun) and "requestsHash" (Prague) are not part of
+// Sonic's canonical header. Reporting them would make a client that recomputes
+// the block hash from the JSON get a hash other than the block's. The
+// tolerance covers only a missing key in a block: a reported value is still
+// compared, and the keys are still required in any other object.
+func (c comparator) isAcceptedMissingHeaderField(key string, expected map[string]interface{}) bool {
+	if key != "parentBeaconBlockRoot" && key != "requestsHash" {
+		return false
+	}
+	return isBlockObject(expected)
+}
+
+// isBlockObject reports whether an expected object is a block or a header,
+// identified by its "number" and "parentHash" keys.
+func isBlockObject(obj map[string]interface{}) bool {
+	_, hasNumber := obj["number"]
+	_, hasParentHash := obj["parentHash"]
+	return hasNumber && hasParentHash
 }
 
 func (c comparator) compareArrays(path string, expected, actual []interface{}) error {

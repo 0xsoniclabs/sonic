@@ -91,6 +91,107 @@ func TestCompareJSON_PreByzantiumRoot(t *testing.T) {
 	}
 }
 
+func TestCompareJSON_PoWDifficulty(t *testing.T) {
+	const powBlock = `{"number":"0x1","parentHash":"0xaa","difficulty":"0x202c0"}`
+
+	tests := map[string]struct {
+		expected string
+		actual   string
+		wantErr  string
+	}{
+		"pow difficulty reported as zero is accepted": {
+			expected: `{"result":` + powBlock + `}`,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa","difficulty":"0x0"}}`,
+		},
+		"pow difficulty reported as another value fails": {
+			expected: `{"result":` + powBlock + `}`,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa","difficulty":"0x1"}}`,
+			wantErr:  "expected 0x202c0, got 0x1",
+		},
+		"post-merge difficulty must match": {
+			expected: `{"result":{"number":"0x1","parentHash":"0xaa","difficulty":"0x0"}}`,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa","difficulty":"0x1"}}`,
+			wantErr:  "expected 0x0, got 0x1",
+		},
+		"difficulty outside a block is compared": {
+			expected: `{"result":{"difficulty":"0x5"}}`,
+			actual:   `{"result":{"difficulty":"0x0"}}`,
+			wantErr:  "expected 0x5, got 0x0",
+		},
+		"missing difficulty still fails": {
+			expected: `{"result":` + powBlock + `}`,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa"}}`,
+			wantErr:  `missing key "difficulty"`,
+		},
+		"tolerance applies inside arrays": {
+			expected: `{"result":[` + powBlock + `]}`,
+			actual:   `{"result":[{"number":"0x1","parentHash":"0xaa","difficulty":"0x0"}]}`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := CompareJSONWithOptions(json.RawMessage(test.expected), json.RawMessage(test.actual), CompareOptions{})
+			checkCompareError(t, err, test.wantErr)
+		})
+	}
+}
+
+func TestCompareJSON_MissingHeaderFields(t *testing.T) {
+	const expectedBlock = `{"result":{"number":"0x1","parentHash":"0xaa","parentBeaconBlockRoot":"0xbb","requestsHash":"0xcc","gasUsed":"0x0"}}`
+
+	tests := map[string]struct {
+		expected string
+		actual   string
+		wantErr  string
+	}{
+		"missing beacon root and requests hash are accepted": {
+			expected: expectedBlock,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa","gasUsed":"0x0"}}`,
+		},
+		"present beacon root with a different value fails": {
+			expected: expectedBlock,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa","parentBeaconBlockRoot":"0xdd","requestsHash":"0xcc","gasUsed":"0x0"}}`,
+			wantErr:  "expected 0xbb, got 0xdd",
+		},
+		"other missing keys still fail": {
+			expected: expectedBlock,
+			actual:   `{"result":{"number":"0x1","parentHash":"0xaa"}}`,
+			wantErr:  `missing key "gasUsed"`,
+		},
+		"missing beacon root outside a block fails": {
+			expected: `{"result":{"parentBeaconBlockRoot":"0xbb"}}`,
+			actual:   `{"result":{}}`,
+			wantErr:  `missing key "parentBeaconBlockRoot"`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := CompareJSONWithOptions(json.RawMessage(test.expected), json.RawMessage(test.actual), CompareOptions{})
+			checkCompareError(t, err, test.wantErr)
+		})
+	}
+}
+
+// checkCompareError fails the test unless err is nil for an empty wantErr, or
+// contains wantErr otherwise.
+func checkCompareError(t *testing.T, err error, wantErr string) {
+	t.Helper()
+	if wantErr == "" {
+		if err != nil {
+			t.Fatalf("expected match, got %v", err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatalf("expected error containing %q, got none", wantErr)
+	}
+	if !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("expected error containing %q, got %v", wantErr, err)
+	}
+}
+
 func TestCompareJSON_PreByzantiumReceiptsRoot(t *testing.T) {
 	const expectedBlock = `{"result":{"number":"0x1","receiptsRoot":"0xaa","stateRoot":"0xcc"}}`
 
