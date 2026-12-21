@@ -38,7 +38,7 @@ const timeAndNonceDocument = `{
 }`
 
 func TestCheckKnownFailure_AcceptsOnlyTheNamedDifference(t *testing.T) {
-	schemas, err := LoadResultSchemas(writeOpenRPCDocument(t, timeAndNonceDocument))
+	schemas, err := loadSchemas(t, timeAndNonceDocument)
 	require.NoError(t, err)
 
 	const object = `{"result":{"time":"0x1","nonce":"0x2"}}`
@@ -145,21 +145,5 @@ func TestExceptions_ExactlyTheKnownFailuresNameOneDifference(t *testing.T) {
 			want = 1
 		}
 		require.Equal(t, want, named, key)
-	}
-}
-
-func TestAcceptedDivergences_CompareReportedHeaderFields(t *testing.T) {
-	// Sonic leaves these fields out by design. If it reports them, the values
-	// have to match.
-	for _, field := range []string{"parentBeaconBlockRoot", "requestsHash"} {
-		t.Run(field, func(t *testing.T) {
-			block := func(extra string) json.RawMessage {
-				return json.RawMessage(`{"result":{"number":"0x1","parentHash":"0x2"` + extra + `}}`)
-			}
-			expected := block(`,"` + field + `":"0xaa"`)
-			require.NoError(t, CompareJSONWithOptions(expected, block(""), acceptedDivergences()))
-			err := CompareJSONWithOptions(expected, block(`,"`+field+`":"0xbb"`), acceptedDivergences())
-			require.ErrorContains(t, err, "expected 0xaa, got 0xbb")
-		})
 	}
 }

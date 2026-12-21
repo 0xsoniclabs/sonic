@@ -18,15 +18,14 @@ package execution_apis
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
-	schemas, err := LoadResultSchemas(writeOpenRPCDocument(t, testOpenRPCDocument))
-	if err != nil {
-		t.Fatalf("failed to load the result schemas: %v", err)
-	}
+	schemas, err := loadSchemas(t, testOpenRPCDocument)
+	require.NoError(t, err)
 
 	const recordedResult = `{"jsonrpc":"2.0","id":1,"result":"0x5316"}`
 	const recordedError = `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"some error"}}`
@@ -110,29 +109,14 @@ func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
 			}
 
 			err := CheckResponse(schemas, vector, json.RawMessage(test.actual), test.opts)
-			if len(test.wantErrs) == 0 {
-				if err != nil {
-					t.Fatalf("expected the response to be accepted, got: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("expected an error containing %q, got none", test.wantErrs)
-			}
-			for _, want := range test.wantErrs {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("expected an error containing %q, got: %v", want, err)
-				}
-			}
+			checkError(t, err, test.wantErrs...)
 		})
 	}
 }
 
 func TestCheckResponse_ReportsAMethodWithoutASchema(t *testing.T) {
-	schemas, err := LoadResultSchemas(writeOpenRPCDocument(t, testOpenRPCDocument))
-	if err != nil {
-		t.Fatalf("failed to load the result schemas: %v", err)
-	}
+	schemas, err := loadSchemas(t, testOpenRPCDocument)
+	require.NoError(t, err)
 
 	vector := TestVector{
 		Method:   "eth_unknownMethod",
@@ -140,9 +124,7 @@ func TestCheckResponse_ReportsAMethodWithoutASchema(t *testing.T) {
 	}
 
 	err = CheckResponse(schemas, vector, json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`), CompareOptions{})
-	if err == nil || !strings.Contains(err.Error(), "no result schema for eth_unknownMethod") {
-		t.Fatalf("expected the missing schema to be reported, got: %v", err)
-	}
+	require.ErrorContains(t, err, "no result schema for eth_unknownMethod")
 }
 
 // strictObjectDocument describes a method whose result is a closed object, the
@@ -177,10 +159,8 @@ const strictObjectDocument = `{
 }`
 
 func TestCheckResponse_ValidatesTheResponseWithoutItsSpecExtensions(t *testing.T) {
-	schemas, err := LoadResultSchemas(writeOpenRPCDocument(t, strictObjectDocument))
-	if err != nil {
-		t.Fatalf("failed to load the result schemas: %v", err)
-	}
+	schemas, err := loadSchemas(t, strictObjectDocument)
+	require.NoError(t, err)
 
 	const recorded = `{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1"}}}`
 	const withExtension = `{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1","blockHeight":"0x5"}}}`
@@ -223,20 +203,7 @@ func TestCheckResponse_ValidatesTheResponseWithoutItsSpecExtensions(t *testing.T
 			}
 
 			err := CheckResponse(schemas, vector, json.RawMessage(test.actual), test.opts)
-			if len(test.wantErrs) == 0 {
-				if err != nil {
-					t.Fatalf("expected the response to be accepted, got: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("expected an error containing %q, got none", test.wantErrs)
-			}
-			for _, want := range test.wantErrs {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("expected an error containing %q, got: %v", want, err)
-				}
-			}
+			checkError(t, err, test.wantErrs...)
 		})
 	}
 }
@@ -244,10 +211,8 @@ func TestCheckResponse_ValidatesTheResponseWithoutItsSpecExtensions(t *testing.T
 func TestCheckResponse_KeepsTheExtensionInTheComparedResponse(t *testing.T) {
 	// The extension is removed for the validation only: a vector that records a
 	// value for it must still be compared against it.
-	schemas, err := LoadResultSchemas(writeOpenRPCDocument(t, strictObjectDocument))
-	if err != nil {
-		t.Fatalf("failed to load the result schemas: %v", err)
-	}
+	schemas, err := loadSchemas(t, strictObjectDocument)
+	require.NoError(t, err)
 
 	vector := TestVector{
 		Method:   "eth_config",
@@ -257,7 +222,5 @@ func TestCheckResponse_KeepsTheExtensionInTheComparedResponse(t *testing.T) {
 
 	actual := json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1","blockHeight":"0x6"}}}`)
 	err = CheckResponse(schemas, vector, actual, opts)
-	if err == nil || !strings.Contains(err.Error(), ".result.current.blockHeight") {
-		t.Fatalf("expected the extension to be compared, got: %v", err)
-	}
+	require.ErrorContains(t, err, ".result.current.blockHeight")
 }

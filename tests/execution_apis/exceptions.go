@@ -98,81 +98,35 @@ var exceptions = map[string]exception{
 		tracking: "TODO: open issue",
 		diff:     difference{result: "0x0000000000000000000000000000000000000000000000000000000000000036000000000000000000000000000000000000000000000000000c72dd9d5e883e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001a21397000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
 	},
-	"eth_getTransactionByHash/get-access-list.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
-	},
-	"eth_getTransactionByHash/get-blob-tx.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
-	},
-	"eth_getTransactionByHash/get-dynamic-fee.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
-	},
-	"eth_getTransactionByHash/get-legacy-create.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp"}},
-	},
-	"eth_getTransactionByHash/get-legacy-input.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp"}},
-	},
-	"eth_getTransactionByHash/get-legacy-tx.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp"}},
-	},
-	"eth_getTransactionByHash/get-setcode-tx.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
-	},
-	"eth_getTransactionByBlockHashAndIndex/*.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp"}},
-	},
-	"eth_getTransactionByBlockNumberAndIndex/*.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blockTimestamp"}},
-	},
-	"eth_getBlockByHash/get-block-by-hash.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
-	},
-	"eth_getBlockByNumber/get-latest.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
-	},
-	"eth_getBlockByNumber/get-safe.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
-	},
-	"eth_getBlockByNumber/get-finalized.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
-	},
-	"eth_getTransactionReceipt/get-blob-tx.io": {
-		kind: knownFailure, reason: "receipts miss blobGasUsed and blobGasPrice",
-		tracking: "TODO: open issue",
-		diff:     difference{missing: []string{".result.blobGasPrice", ".result.blobGasUsed"}},
-	},
+	"eth_getTransactionByHash/get-access-list.io":   missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByHash/get-blob-tx.io":       missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByHash/get-dynamic-fee.io":   missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByHash/get-legacy-create.io": missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByHash/get-legacy-input.io":  missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByHash/get-legacy-tx.io":     missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByHash/get-setcode-tx.io":    missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByBlockHashAndIndex/*.io":    missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByBlockNumberAndIndex/*.io":  missingKeys(".result.blockTimestamp"),
+	"eth_getBlockByHash/get-block-by-hash.io":       missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getBlockByNumber/get-latest.io":            missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getBlockByNumber/get-safe.io":              missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getBlockByNumber/get-finalized.io":         missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getTransactionReceipt/get-blob-tx.io":      missingKeys(".result.blobGasPrice", ".result.blobGasUsed"),
 	"eth_createAccessList/create-al-abi-revert.io": {
 		kind: knownFailure, reason: "a call from the zero address without funds fails instead of reverting",
 		tracking: "TODO: open issue",
 		diff:     difference{err: "failed to apply transaction from sender 0x0000000000000000000000000000000000000000 and nonce 0: insufficient funds for gas * price + value: address 0x0000000000000000000000000000000000000000 have 103418778 want 2739906300000"},
 	},
+}
+
+// missingKeys is the known failure of a response that lacks the given keys only.
+func missingKeys(paths ...string) exception {
+	return exception{
+		kind:     knownFailure,
+		reason:   "the response misses " + strings.Join(paths, ", "),
+		tracking: "TODO: open issue",
+		diff:     difference{missing: paths},
+	}
 }
 
 // methodException returns the exception that applies to a whole method.

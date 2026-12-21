@@ -57,7 +57,8 @@ type CompareOptions struct {
 	SpecExtensions map[string]string
 }
 
-// CompareJSON compares an actual JSON-RPC response against the expected one.
+// CompareJSON compares an actual JSON-RPC response against the expected one,
+// with the accepted-divergence rules of the given options applied.
 // It returns nil if they match, or an error describing the difference.
 //
 // Comparison rules:
@@ -66,13 +67,7 @@ type CompareOptions struct {
 //   - Arrays: must have same length and elements must match positionally.
 //   - Scalars: must be equal.
 //   - null in expected must match null in actual.
-func CompareJSON(expected, actual json.RawMessage) error {
-	return CompareJSONWithOptions(expected, actual, CompareOptions{})
-}
-
-// CompareJSONWithOptions is CompareJSON with the accepted-divergence rules of
-// the given options applied.
-func CompareJSONWithOptions(expected, actual json.RawMessage, opts CompareOptions) error {
+func CompareJSON(expected, actual json.RawMessage, opts CompareOptions) error {
 	var exp, act interface{}
 
 	if err := json.Unmarshal(expected, &exp); err != nil {
@@ -179,21 +174,13 @@ func (c comparator) compareObjects(path string, expected, actual map[string]inte
 //   - the surrounding expected object is a receipt of a pre-Byzantium block,
 //   - the actual receipt carries "status" in its place.
 func (c comparator) isAcceptedPreByzantiumRoot(key string, expected, actual map[string]interface{}) bool {
-	if c.opts.ByzantiumBlock == nil || key != "root" {
+	if key != "root" {
 		return false
 	}
 	if _, hasStatus := actual["status"]; !hasStatus {
 		return false
 	}
-	blockNumber, ok := expected["blockNumber"].(string)
-	if !ok {
-		return false
-	}
-	number, err := hexutil.DecodeBig(blockNumber)
-	if err != nil {
-		return false
-	}
-	return number.Cmp(c.opts.ByzantiumBlock) < 0
+	return c.isPreByzantium(expected["blockNumber"])
 }
 
 // isAcceptedPreByzantiumReceiptsRoot reports whether a differing "receiptsRoot"
@@ -212,18 +199,15 @@ func (c comparator) isAcceptedPreByzantiumRoot(key string, expected, actual map[
 //
 // A receipts root differing at a Byzantium or later block is still a failure.
 func (c comparator) isAcceptedPreByzantiumReceiptsRoot(key string, expected map[string]interface{}) bool {
-	if c.opts.ByzantiumBlock == nil || key != "receiptsRoot" {
-		return false
-	}
-	blockNumber, ok := expected["number"].(string)
-	if !ok {
-		return false
-	}
-	number, err := hexutil.DecodeBig(blockNumber)
-	if err != nil {
-		return false
-	}
-	return number.Cmp(c.opts.ByzantiumBlock) < 0
+	return key == "receiptsRoot" && c.isPreByzantium(expected["number"])
+}
+
+// isPreByzantium reports whether a decoded JSON value is the number of a block
+// below the configured Byzantium block.
+func (c comparator) isPreByzantium(blockNumber any) bool {
+	encoded, _ := blockNumber.(string)
+	number, err := hexutil.DecodeBig(encoded)
+	return err == nil && c.opts.ByzantiumBlock != nil && number.Cmp(c.opts.ByzantiumBlock) < 0
 }
 
 // isAcceptedPoWDifficulty reports whether a differing "difficulty" is the
@@ -247,15 +231,9 @@ func (c comparator) isAcceptedPoWDifficulty(key string, expected, actual map[str
 	if actual[key] != "0x0" {
 		return false
 	}
-	want, ok := expected[key].(string)
-	if !ok {
-		return false
-	}
+	want, _ := expected[key].(string)
 	difficulty, err := hexutil.DecodeBig(want)
-	if err != nil {
-		return false
-	}
-	return difficulty.Sign() != 0
+	return err == nil && difficulty.Sign() != 0
 }
 
 // isAcceptedMissingHeaderField reports whether a key missing from a block is a

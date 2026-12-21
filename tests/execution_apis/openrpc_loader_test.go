@@ -20,8 +20,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // testOpenRPCDocument describes one method whose result is a hex quantity, the
@@ -45,20 +46,17 @@ const testOpenRPCDocument = `{
   ]
 }`
 
-func writeOpenRPCDocument(t *testing.T, content string) string {
+// loadSchemas loads the result schemas of an OpenRPC document given as a string.
+func loadSchemas(t *testing.T, document string) (ResultSchemas, error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "openrpc.json")
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-		t.Fatalf("failed to write the OpenRPC document: %v", err)
-	}
-	return path
+	require.NoError(t, os.WriteFile(path, []byte(document), 0600))
+	return LoadResultSchemas(path)
 }
 
 func TestLoadResultSchemas_ValidatesAgainstTheMethodResultSchema(t *testing.T) {
-	schemas, err := LoadResultSchemas(writeOpenRPCDocument(t, testOpenRPCDocument))
-	if err != nil {
-		t.Fatalf("failed to load the result schemas: %v", err)
-	}
+	schemas, err := loadSchemas(t, testOpenRPCDocument)
+	require.NoError(t, err)
 
 	tests := map[string]struct {
 		method  string
@@ -94,28 +92,21 @@ func TestLoadResultSchemas_ValidatesAgainstTheMethodResultSchema(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			err := schemas.Validate(test.method, json.RawMessage(test.result))
 			if test.wantErr == "" {
-				if err != nil {
-					t.Fatalf("expected the result to be valid, got: %v", err)
-				}
+				require.NoError(t, err)
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("expected an error containing %q, got: %v", test.wantErr, err)
-			}
+			require.ErrorContains(t, err, test.wantErr)
 		})
 	}
 }
 
 func TestLoadResultSchemas_ReportsAnUnreadableDocument(t *testing.T) {
-	if _, err := LoadResultSchemas(filepath.Join(t.TempDir(), "missing.json")); err == nil {
-		t.Fatal("expected an error for a missing document")
-	}
-	if _, err := LoadResultSchemas(writeOpenRPCDocument(t, "not json")); err == nil {
-		t.Fatal("expected an error for a malformed document")
-	}
-	if _, err := LoadResultSchemas(writeOpenRPCDocument(t, `{"openrpc":"1.2.4"}`)); err == nil {
-		t.Fatal("expected an error for a document without methods")
-	}
+	_, err := LoadResultSchemas(filepath.Join(t.TempDir(), "missing.json"))
+	require.ErrorContains(t, err, "reading the OpenRPC document")
+	_, err = loadSchemas(t, "not json")
+	require.ErrorContains(t, err, "parsing the OpenRPC document")
+	_, err = loadSchemas(t, `{"openrpc":"1.2.4"}`)
+	require.ErrorContains(t, err, "defines no methods")
 }
 
 // TestLoadResultSchemas_ReadsTheRealDocument pins the loader against the
@@ -131,9 +122,7 @@ func TestLoadResultSchemas_ReadsTheRealDocument(t *testing.T) {
 	}
 
 	schemas, err := LoadResultSchemas(path)
-	if err != nil {
-		t.Fatalf("failed to load the result schemas: %v", err)
-	}
+	require.NoError(t, err)
 
 	// Every method carrying speconly vectors must be validatable, otherwise
 	// those vectors would fail for the wrong reason.
@@ -144,15 +133,8 @@ func TestLoadResultSchemas_ReadsTheRealDocument(t *testing.T) {
 		"debug_traceBlockByHash",
 		"debug_traceTransaction",
 	} {
-		if _, found := schemas[method]; !found {
-			t.Errorf("the document defines no result schema for %s", method)
-		}
+		require.Contains(t, schemas, method)
 	}
-
-	if err := schemas.Validate("eth_estimateGas", json.RawMessage(`"0x5270"`)); err != nil {
-		t.Errorf("expected a hex quantity to be valid, got: %v", err)
-	}
-	if err := schemas.Validate("eth_estimateGas", json.RawMessage(`"5270"`)); err == nil {
-		t.Error("expected an unprefixed quantity to be rejected")
-	}
+	require.NoError(t, schemas.Validate("eth_estimateGas", json.RawMessage(`"0x5270"`)))
+	require.Error(t, schemas.Validate("eth_estimateGas", json.RawMessage(`"5270"`)))
 }

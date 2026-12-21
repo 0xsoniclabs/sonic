@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"os"
 
-	openrpc "github.com/open-rpc/spec-types/generated/packages/go/v1_4"
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
@@ -44,54 +43,41 @@ func LoadResultSchemas(path string) (ResultSchemas, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the OpenRPC document: %w", err)
 	}
-	var doc openrpc.OpenrpcDocument
+	var doc struct {
+		Methods []struct {
+			Name   string `json:"name"`
+			Result struct {
+				Schema map[string]any `json:"schema"`
+			} `json:"result"`
+		} `json:"methods"`
+	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("parsing the OpenRPC document: %w", err)
 	}
-	if doc.Methods == nil {
+	if len(doc.Methods) == 0 {
 		return nil, fmt.Errorf("the OpenRPC document %s defines no methods", path)
 	}
 
 	schemas := make(ResultSchemas)
-	for _, entry := range *doc.Methods {
-		if entry.MethodObject == nil || entry.MethodObject.Name == nil {
+	for _, method := range doc.Methods {
+		// A method without a result schema is left out rather than reported: it
+		// cannot be validated, and Validate says so.
+		if method.Result.Schema == nil {
 			continue
 		}
-		method := entry.MethodObject
-		name := string(*method.Name)
-
-		// A method without a usable result descriptor is left out rather than
-		// reported: it simply cannot be validated, and the caller says so.
-		if method.Result == nil || method.Result.ContentDescriptorObject == nil {
-			continue
-		}
-		schema := method.Result.ContentDescriptorObject.Schema
-		if schema == nil || schema.JSONSchemaObject == nil {
-			continue
-		}
-
-		compiled, err := compileSchema(name, *schema.JSONSchemaObject)
+		// Force draft 2019-09, as the execution-apis checker does.
+		method.Result.Schema["$schema"] = "https://json-schema.org/draft/2019-09/schema"
+		encoded, err := json.Marshal(method.Result.Schema)
 		if err != nil {
-			return nil, fmt.Errorf("compiling the result schema of %s: %w", name, err)
+			return nil, fmt.Errorf("encoding the result schema of %s: %w", method.Name, err)
 		}
-		schemas[name] = compiled
+		schemas[method.Name], err = jsonschema.CompileString(method.Name+".result", string(encoded))
+		if err != nil {
+			return nil, fmt.Errorf("compiling the result schema of %s: %w", method.Name, err)
+		}
 	}
 
 	return schemas, nil
-}
-
-// compileSchema compiles a single OpenRPC schema object into a validator.
-func compileSchema(name string, schema openrpc.JSONSchemaObject) (*jsonschema.Schema, error) {
-	// Set $schema explicitly to force jsonschema to use draft 2019-09, as the
-	// execution-apis checker does.
-	draft := openrpc.Schema("https://json-schema.org/draft/2019-09/schema")
-	schema.Schema = &draft
-
-	encoded, err := json.Marshal(schema)
-	if err != nil {
-		return nil, err
-	}
-	return jsonschema.CompileString(name+".result", string(encoded))
 }
 
 // Validate reports whether the given JSON-RPC result is valid according to the

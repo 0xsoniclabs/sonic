@@ -17,18 +17,33 @@
 package execution_apis
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
-// LoadChain reads a chain.rlp file and decodes it into a sequence of
-// rpctest.Block structs suitable for the fake backend builder.
-//
-// chain.rlp contains a stream of RLP-encoded go-ethereum blocks (header + txs + uncles).
+// LoadGenesis loads a genesis.json file and returns the parsed genesis object.
+func LoadGenesis(path string) (*core.Genesis, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading genesis file: %w", err)
+	}
+
+	var genesis core.Genesis
+	if err := json.Unmarshal(data, &genesis); err != nil {
+		return nil, fmt.Errorf("parsing genesis JSON: %w", err)
+	}
+
+	return &genesis, nil
+}
+
+// LoadChain reads the blocks of a chain.rlp file, a stream of RLP-encoded
+// go-ethereum blocks (header + txs + uncles).
 func LoadChain(path string) ([]*types.Block, error) {
 	f, err := os.Open(path)
 	if err != nil {

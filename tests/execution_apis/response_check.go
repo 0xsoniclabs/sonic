@@ -64,7 +64,7 @@ func CheckResponse(
 		return fmt.Errorf("parsing the expected response: %w", err)
 	}
 	if expected.Error != nil {
-		return CompareJSONWithOptions(vector.Response, actual, opts)
+		return CompareJSON(vector.Response, actual, opts)
 	}
 
 	var reported jsonRPCResponse
@@ -94,7 +94,7 @@ func CheckResponse(
 		errs = append(errs, err)
 	}
 	if !vector.SpecOnly {
-		if err := CompareJSONWithOptions(vector.Response, actual, opts); err != nil {
+		if err := CompareJSON(vector.Response, actual, opts); err != nil {
 			errs = append(errs, err)
 		}
 	}
