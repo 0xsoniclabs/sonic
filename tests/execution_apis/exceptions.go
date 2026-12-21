@@ -88,18 +88,6 @@ var exceptions = map[string]exception{
 	"eth_simulateV1":         {kind: skipped, reason: "most vectors fail, to be triaged; a common difference is baseFeePerGas"},
 
 	// --- Known Sonic bugs, tracked ---
-	"eth_getBlockByNumber/get-block-shanghai-fork.io": {
-		kind: knownFailure, reason: "block JSON misses the withdrawals field",
-		tracking: "TODO: open issue",
-	},
-	"eth_getBlockByNumber/get-block-cancun-fork.io": {
-		kind: knownFailure, reason: "block JSON misses the withdrawals field",
-		tracking: "TODO: open issue",
-	},
-	"eth_getBlockByNumber/get-block-prague-fork.io": {
-		kind: knownFailure, reason: "block JSON misses the withdrawals field",
-		tracking: "TODO: open issue",
-	},
 	"eth_call/call-callenv.io": {
 		kind: knownFailure, reason: "BASEFEE is the block's in a call without a gas price, instead of zero",
 		tracking: "TODO: open issue",
