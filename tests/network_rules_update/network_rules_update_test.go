@@ -27,13 +27,17 @@ import (
 
 	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
 	"github.com/0xsoniclabs/sonic/gossip/contract/driverauth100"
 	"github.com/0xsoniclabs/sonic/integration/makefakegenesis"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
 	"github.com/0xsoniclabs/sonic/tests"
+	"github.com/0xsoniclabs/sonic/tests/contracts/network_rules_extended"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -588,4 +592,85 @@ func TestNetworkRulesUpdate_AllegroAndBrioCannotBeDisabledOnceEnabled(t *testing
 		require.True(t, rules.Upgrades.Brio,
 			"Brio should still be enabled after attempting to disable it")
 	})
+}
+
+func TestNetworkRulesUpdate_FromCantoOn_RulesComeFromTheContract(t *testing.T) {
+	for name, upgrades := range map[string]opera.Upgrades{
+		"Canto genesis": opera.GetCantoUpgrades(),
+		"Brio to Canto": opera.GetBrioUpgrades(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{Upgrades: &upgrades})
+			if !upgrades.Canto {
+				rules := tests.GetNetworkRules(t, net)
+				rules.Upgrades.Canto = true
+				tests.UpdateNetworkRules(t, net, rules)
+				net.AdvanceEpoch(t, 1)
+			}
+			activated := tests.GetNetworkRules(t, net)
+			require.True(t, activated.Upgrades.Canto)
+			client, err := net.GetClient()
+			require.NoError(t, err)
+			defer client.Close()
+			code, err := client.CodeAt(t.Context(), netrules.GetAddress(), nil)
+			require.NoError(t, err)
+			require.Equal(t, proxy.GetCode(), code)
+
+			// the first seal from Canto on keeps the rules
+			net.AdvanceEpoch(t, 1)
+			before := tests.GetNetworkRules(t, net)
+			require.Equal(t, activated, before)
+
+			rules := before.Copy()
+			rules.Economy.MinBaseFee = new(big.Int).Mul(before.Economy.MinBaseFee, big.NewInt(10))
+			rules.Economy.BlockMissedSlack++
+			tests.UpdateNetworkRules(t, net, rules)
+			require.Equal(t, before, tests.GetNetworkRules(t, net))
+
+			net.AdvanceEpoch(t, 1)
+
+			after := tests.GetNetworkRules(t, net)
+			require.Equal(t, rules.Economy.MinBaseFee, after.Economy.MinBaseFee)
+			require.Equal(t, rules.Economy.BlockMissedSlack, after.Economy.BlockMissedSlack)
+		})
+	}
+}
+
+func TestNetworkRulesUpdate_ContractWithMoreFields_IgnoresTheFieldsThisClientDoesNotKnow(t *testing.T) {
+	upgrades := opera.GetCantoUpgrades()
+	net := tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{Upgrades: &upgrades})
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	// the proxy switches to an implementation with one field more, before any hard fork using it
+	implementation := tests.MustDeployContract(t, net, network_rules_extended.DeployNetworkRulesExtended)
+	rulesProxy, err := proxy.NewProxy(netrules.GetAddress(), client)
+	require.NoError(t, err)
+	receipt, err := net.Apply(func(o *bind.TransactOpts) (*types.Transaction, error) {
+		return rulesProxy.Update(o, implementation)
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+	contract, err := network_rules_extended.NewNetworkRulesExtended(netrules.GetAddress(), client)
+	require.NoError(t, err)
+
+	rules := tests.GetNetworkRules(t, net)
+	rules.Economy.BlockMissedSlack++
+	known, err := netrules.Encode(rules)
+	require.NoError(t, err)
+	extra := common.MaxHash.Big()
+	values := [netrules.FieldCount + 1]*big.Int{netrules.FieldCount: extra}
+	copy(values[:], known[:])
+	receipt, err = net.Apply(func(o *bind.TransactOpts) (*types.Transaction, error) {
+		return contract.Set(o, values)
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+	stored, err := client.StorageAt(t.Context(), netrules.GetAddress(), netrules.SlotFor(netrules.FieldCount), nil)
+	require.NoError(t, err)
+	require.Equal(t, common.BigToHash(extra).Bytes(), stored)
+
+	net.AdvanceEpoch(t, 1)
+	require.Equal(t, rules, tests.GetNetworkRules(t, net))
 }

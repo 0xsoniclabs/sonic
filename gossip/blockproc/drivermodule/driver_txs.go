@@ -361,8 +361,8 @@ func (p *DriverTxListener) OnNewLog(l *core_types.Log) {
 		profile.PubKey, _ = validatorpk.FromBytes(pubkey)
 		p.bs.NextValidatorProfiles[validatorID] = profile
 	}
-	// Update rules
-	if l.Topics[0] == driverpos.Topics.UpdateNetworkRules && len(l.Data) >= 64 {
+	// Update rules; from Canto on, the rules come from the NetworkRules contract
+	if l.Topics[0] == driverpos.Topics.UpdateNetworkRules && len(l.Data) >= 64 && !p.es.Rules.Upgrades.Canto {
 		diff, err := decodeDataBytes(l)
 		if err != nil {
 			log.Warn("Malformed UpdateNetworkRules Driver event")
