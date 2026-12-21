@@ -46,6 +46,7 @@ Version 2.2.9 aligns several RPC methods with go-ethereum and improves their per
 - Fixed `eth_config` resolving active precompiles and encoding `blobSchedule`.
 - Fixed a data race between logs subscriptions and `eth_getFilterChanges`.
 - Fixed a data race at shutdown.
+- Fixed `eth_getBlockByNumber`, `eth_getBlockByHash` and `eth_simulateV1` omitting `withdrawals` for blocks with a `withdrawalsRoot`. They now report an empty list.
 
 ## [2.2.8] - 27 November 2026
 
