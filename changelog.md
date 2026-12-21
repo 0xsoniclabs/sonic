@@ -34,7 +34,7 @@ Version 2.2.9 aligns several RPC methods with go-ethereum and improves their per
 ### Changed
 
 - `eth_getBalance`, `eth_getAccount`, `eth_getProof`, `eth_getCode`, `eth_getStorageAt`, `eth_call` and `eth_getTransactionCount` default an omitted block parameter to `latest`.
-- `earliest` in `eth_getLogs`, `eth_newFilter` and logs subscriptions now refers to the oldest block whose logs the node retains.
+- `earliest` in `eth_getLogs`, `eth_newFilter` and logs subscriptions now refers to the oldest block whose logs the node retains. `eth_newFilter` and logs subscriptions reject `earliest` as `toBlock` with -32602.
 - `eth_getLogs` and `eth_getFilterLogs` reject a `fromBlock` above `toBlock` with -32602 `invalid block range params`, and a `toBlock` above the head with -32602 `block range extends beyond current head block`, as go-ethereum does. `eth_newFilter` rejects a `fromBlock` above `toBlock` with the same error.
 - `BLOCKHASH` in `eth_call` with block overrides, `debug_traceCall` and `eth_simulateV1` no longer reads the transactions of every block it looks up, which made calls looking up many block hashes slow.
 - Moved the default boot nodes of Sonic mainnet and testnet to the `soniclabs.network` domain. Their node keys and port are unchanged.
