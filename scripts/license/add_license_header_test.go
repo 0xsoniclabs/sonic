@@ -163,3 +163,33 @@ func Test_IgnoresMockFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(originalContent), string(contentAfter))
 }
+
+func Test_IgnoresBuildDirectories(t *testing.T) {
+	original := []byte("package main\n")
+	t.Chdir(t.TempDir())
+	ignored := []string{
+		filepath.Join("build", "checkout", "file.go"),
+		filepath.Join("sub", "build", "file.go"),
+	}
+	processed := []string{
+		"file.go",
+		filepath.Join("rebuild", "file.go"),
+	}
+	for _, file := range append(ignored, processed...) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+		require.NoError(t, os.WriteFile(file, original, 0600))
+	}
+
+	require.NoError(t, processFiles("./", ".go", "//", licenseHeader, false))
+
+	for _, file := range ignored {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.Equal(t, original, content, file)
+	}
+	for _, file := range processed {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.NotEqual(t, original, content, file)
+	}
+}

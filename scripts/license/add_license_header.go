@@ -203,7 +203,9 @@ func checkDoubleHeader(path, prefix string) error {
 
 // shouldIgnore checks if the file path should be ignored based on certain patterns.
 func shouldIgnore(path string, ignoredPaths []string) bool {
-	// the scripts ignores everything inside a build directory
+	// the scripts ignores everything inside a build directory, including one at
+	// the start of a relative path, which has no leading slash
+	path = "/" + filepath.ToSlash(path)
 	for _, pathFragment := range ignoredPaths {
 		if strings.Contains(path, pathFragment) {
 			return true
