@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	priorities "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
 	subsidies "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
@@ -41,7 +42,7 @@ import (
 )
 
 // allFeatures enables every upgrade a system contract is deployed with.
-var allFeatures = opera.Upgrades{Allegro: true, GasSubsidies: true, TransactionPriorities: true, AccountFreeze: true}
+var allFeatures = opera.Upgrades{Allegro: true, Canto: true, GasSubsidies: true, TransactionPriorities: true, AccountFreeze: true}
 
 // newCheckers creates, for each Checker implementation, a function returning
 // its checker for a transaction starting from db. The cached checker is one
@@ -144,6 +145,7 @@ func TestCheckers_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContracts(t *
 		priorities.GetAddress(),
 		netinit.ContractAddress,
 		params.HistoryStorageAddress,
+		netrules.GetAddress(),
 	}
 	for _, addr := range exempt {
 		call("setFrozen", addr, true)
@@ -161,7 +163,7 @@ func TestCheckers_IsFrozen_ExemptsZeroAddressSystemAddressAndSystemContracts(t *
 
 func TestCheckers_IsFrozen_FreezesSystemContractsWithoutTheirUpgrade(t *testing.T) {
 	db, call := newRegistryBehindProxy(t)
-	notDeployed := []common.Address{params.HistoryStorageAddress, subsidies.GetAddress(), priorities.GetAddress()}
+	notDeployed := []common.Address{params.HistoryStorageAddress, subsidies.GetAddress(), priorities.GetAddress(), netrules.GetAddress()}
 	for _, addr := range notDeployed {
 		call("setFrozen", addr, true)
 	}

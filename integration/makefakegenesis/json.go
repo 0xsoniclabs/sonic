@@ -26,6 +26,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	"github.com/0xsoniclabs/sonic/integration/makegenesis"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/drivertype"
@@ -171,7 +172,7 @@ func GetGenesisIdFromJson(
 // ApplyGenesisJson builds a genesis store from the given JSON genesis definition. The given tmpDir is
 // used for temporary data produced while reading the resulting store, see makegenesis.NewGenesisBuilder.
 // The optional cache sizes have to be raised for a genesis carrying more accounts than the minimum
-// cache holds -- see makegenesis.CacheSizes.
+// cache holds -- see makegenesis.CacheSizes. A NetworkRules contract account gets the genesis rules.
 func ApplyGenesisJson(
 	json *GenesisJson,
 	tmpDir string,
@@ -197,6 +198,15 @@ func ApplyGenesisJson(
 		}
 		if acc.Storage != nil {
 			for key, val := range acc.Storage {
+				builder.SetStorage(acc.Address, key, val)
+			}
+		}
+		if acc.Address == netrules.GetAddress() && json.Rules.Upgrades.Canto {
+			storage, err := netrules.InitialStorage(json.Rules)
+			if err != nil {
+				return nil, err
+			}
+			for key, val := range storage {
 				builder.SetStorage(acc.Address, key, val)
 			}
 		}
