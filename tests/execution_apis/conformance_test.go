@@ -44,21 +44,16 @@ var executionAPIsDir = flag.String(
 		"Defaults to $EXECUTION_APIS_DIR. If empty, the conformance tests are skipped.",
 )
 
-func TestConformance(t *testing.T) {
-	chain := newReplayedChain(t)
-	dispatcher := chain.dispatcher
-
-	// Receipts of pre-Byzantium blocks of the recorded chain carry "root"
-	// instead of "status"; see CompareOptions.ByzantiumBlock.
-	//
-	// The IgnoredValues table lists fields whose values are known, accepted
-	// permanent divergences: the field must be present in Sonic's response so
-	// clients can parse it, but its value is Sonic's own and is not compared.
-	// The eth_config entries exist because Sonic's EIP-7910 response reports
-	// Sonic's upgrade configuration, not Ethereum's fork configuration.
-	compareOptions := CompareOptions{
+// acceptedDivergences returns the options the suite compares the responses with.
+//
+// The IgnoredValues table lists fields whose values are known, accepted
+// permanent divergences: the field must be present in Sonic's response so
+// clients can parse it, but its value is Sonic's own and is not compared.
+// The eth_config entries exist because Sonic's EIP-7910 response reports
+// Sonic's upgrade configuration, not Ethereum's fork configuration.
+func acceptedDivergences() CompareOptions {
+	return CompareOptions{
 		IgnoredValues: map[string]string{
-			".result.current.activationTime":  "Sonic reports the upgrade-height block time, not the Ethereum fork time",
 			".result.current.forkId":          "Sonic derives forkId with its own formula, not geth's EIP-7910 CRC",
 			".result.current.blobSchedule":    "Sonic has no blobs; the schedule reports zero capacity",
 			".result.current.systemContracts": "Sonic reports Sonic system contracts, not Ethereum mainnet ones",
@@ -68,20 +63,26 @@ func TestConformance(t *testing.T) {
 			// Sonic's own blocks, not a value it could report differently
 			// without changing what a Sonic block is; the field must still be
 			// present so that a client can parse the block.
-			".result.extraData":             "Sonic packs the block time and duration into extraData, which the Ethereum block leaves free",
-			".result.size":                  "the size follows from Sonic's own block encoding, extraData included",
-			".result.blobGasUsed":           "Sonic carries no blobs; the field is present and zero",
-			".result.excessBlobGas":         "Sonic carries no blobs; the field is present and zero",
-			".result.withdrawalsRoot":       "Sonic commits to the empty withdrawals root on every block",
-			".result.withdrawals":           "Sonic blocks carry no consensus layer withdrawals; the list is present and empty",
-			".result.parentBeaconBlockRoot": "Sonic has no beacon chain; the field is present and zero",
-			".result.requestsHash":          "Sonic produces no EIP-7685 requests; the field is present and holds the empty requests hash",
+			".result.extraData":       "Sonic packs the block time and duration into extraData, which the Ethereum block leaves free",
+			".result.size":            "the size follows from Sonic's own block encoding, extraData included",
+			".result.blobGasUsed":     "Sonic carries no blobs; the field is present and zero",
+			".result.withdrawalsRoot": "Sonic commits to the empty withdrawals root on every block",
+			".result.withdrawals":     "Sonic blocks carry no consensus layer withdrawals; the list is present and empty",
 		},
 		SpecExtensions: map[string]string{
 			".result.current.blockHeight": "Sonic activates an upgrade with a transaction, so the block carrying it identifies the fork; EIP-7910 describes time-activated forks and has no field for it",
 			".result.last.blockHeight":    "as above, for the previous upgrade",
 		},
 	}
+}
+
+func TestConformance(t *testing.T) {
+	chain := newReplayedChain(t)
+	dispatcher := chain.dispatcher
+
+	// Receipts of pre-Byzantium blocks of the recorded chain carry "root"
+	// instead of "status"; see CompareOptions.ByzantiumBlock.
+	compareOptions := acceptedDivergences()
 	if chain.genesis.Config != nil {
 		compareOptions.ByzantiumBlock = chain.genesis.Config.ByzantiumBlock
 	}
@@ -136,6 +137,12 @@ func TestConformance(t *testing.T) {
 						if err == nil {
 							t.Errorf("listed as a known failure, but passes now: "+
 								"remove %s/%s from exceptions.go (%s)", method, testName, exc.describe())
+							return
+						}
+						if other := CheckKnownFailure(schemas, tv, actual, compareOptions, exc.diff); other != nil {
+							t.Errorf("listed as a known failure (%s), but the response differs in another way than "+
+								"exceptions.go names for %s/%s: %v\n  Full diff: %v",
+								exc.describe(), method, testName, other, err)
 							return
 						}
 						t.Skipf("known failure: %s\n  Diff: %v", exc.describe(), err)

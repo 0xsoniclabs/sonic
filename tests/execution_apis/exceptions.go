@@ -33,10 +33,12 @@ import (
 //     implement and for behavior Sonic intentionally does not share with
 //     Ethereum. These are permanent until Sonic decides otherwise.
 //
-//   - knownFailure: the vector is run. If it fails, the test is reported as
-//     skipped with the reason, so the periodic job stays green. If it passes,
-//     the test fails and asks for the entry to be removed, so a fix is never
-//     masked by a stale entry.
+//   - knownFailure: the vector is run. The entry names the difference it stands
+//     for. If the response differs in exactly that, the test is reported as
+//     skipped with the reason, so the periodic job stays green. If it differs
+//     in anything else, the test fails, so another bug is never masked by the
+//     known one. If it passes, the test fails and asks for the entry to be
+//     removed, so a fix is never masked by a stale entry.
 //
 // An entry matches a method ("eth_getProof") or one vector of a method
 // ("eth_getLogs/filter-error-future-block-range.io"). A vector key may use
@@ -61,6 +63,9 @@ type exception struct {
 	// tracking is the issue or pull request that removes the exception. It is
 	// empty for permanent exceptions.
 	tracking string
+	// diff is how the response differs from the recorded one. It is set for
+	// known failures only.
+	diff difference
 }
 
 var exceptions = map[string]exception{
@@ -91,66 +96,82 @@ var exceptions = map[string]exception{
 	"eth_call/call-callenv.io": {
 		kind: knownFailure, reason: "BASEFEE is the block's in a call without a gas price, instead of zero",
 		tracking: "TODO: open issue",
+		diff:     difference{result: "0x0000000000000000000000000000000000000000000000000000000000000036000000000000000000000000000000000000000000000000000c72dd9d5e883e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001a21397000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
 	},
 	"eth_getTransactionByHash/get-access-list.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
+		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
 	},
 	"eth_getTransactionByHash/get-blob-tx.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
+		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
 	},
 	"eth_getTransactionByHash/get-dynamic-fee.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
+		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
 	},
 	"eth_getTransactionByHash/get-legacy-create.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp"}},
 	},
 	"eth_getTransactionByHash/get-legacy-input.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp"}},
 	},
 	"eth_getTransactionByHash/get-legacy-tx.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp"}},
 	},
 	"eth_getTransactionByHash/get-setcode-tx.io": {
-		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
+		kind: knownFailure, reason: "transactions miss the blockTimestamp and yParity fields",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp", ".result.yParity"}},
 	},
 	"eth_getTransactionByBlockHashAndIndex/*.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp"}},
 	},
 	"eth_getTransactionByBlockNumberAndIndex/*.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blockTimestamp"}},
 	},
 	"eth_getBlockByHash/get-block-by-hash.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
 	},
 	"eth_getBlockByNumber/get-latest.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
 	},
 	"eth_getBlockByNumber/get-safe.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
 	},
 	"eth_getBlockByNumber/get-finalized.io": {
 		kind: knownFailure, reason: "transactions miss the blockTimestamp field",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.transactions.*.blockTimestamp"}},
 	},
 	"eth_getTransactionReceipt/get-blob-tx.io": {
 		kind: knownFailure, reason: "receipts miss blobGasUsed and blobGasPrice",
 		tracking: "TODO: open issue",
+		diff:     difference{missing: []string{".result.blobGasPrice", ".result.blobGasUsed"}},
 	},
 	"eth_createAccessList/create-al-abi-revert.io": {
 		kind: knownFailure, reason: "a call from the zero address without funds fails instead of reverting",
 		tracking: "TODO: open issue",
+		diff:     difference{err: "failed to apply transaction from sender 0x0000000000000000000000000000000000000000 and nonce 0: insufficient funds for gas * price + value: address 0x0000000000000000000000000000000000000000 have 103418778 want 2739906300000"},
 	},
 }
 
