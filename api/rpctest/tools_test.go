@@ -139,6 +139,6 @@ func Test_ConvertBlock_CopiesDifficulty(t *testing.T) {
 		Number:     big.NewInt(1),
 		Difficulty: big.NewInt(0x20000),
 	}
-	block := ConvertBlock(types.NewBlockWithHeader(header), nil)
+	block := ConvertBlock(types.NewBlockWithHeader(header))
 	require.Equal(t, big.NewInt(0x20000), block.Difficulty)
 }

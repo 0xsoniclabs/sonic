@@ -27,191 +27,88 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestReplay_BlocksKeepTheirRecordedIdentity checks that the blocks the harness
-// serves after the replay are identified by the hashes of the recorded chain:
-// a block looked up by number reports the recorded hash, and the same block
-// looked up by that hash reports the recorded number. Without this, every test
-// vector that addresses a block by hash tests the wrong block, and the
-// conformance results cannot be trusted.
-func TestReplay_BlocksKeepTheirRecordedIdentity(t *testing.T) {
+// TestReplay_BlocksAndTransactionsKeepTheirRecordedIdentity checks that the
+// replayed blocks, transactions and receipts are served under the hashes and at
+// the positions of the recorded chain. Without this, every vector addressing a
+// block or a transaction by hash would test the wrong one.
+func TestReplay_BlocksAndTransactionsKeepTheirRecordedIdentity(t *testing.T) {
 	chain := newReplayedChain(t)
 
-	for _, block := range chain.allBlocks() {
+	for _, block := range append([]*types.Block{chain.genesis.ToBlock()}, chain.rawBlocks...) {
 		t.Run(fmt.Sprintf("block_%d", block.NumberU64()), func(t *testing.T) {
-			byNumber := getBlockByNumber(t, chain, block.NumberU64())
-			require.Equal(t, block.Hash(), byNumber.Hash, "block hash reported by eth_getBlockByNumber")
-			require.Equal(t, block.ParentHash(), byNumber.ParentHash, "parent hash")
-			require.Equal(t, block.TxHash(), byNumber.TransactionsRoot, "transactions root")
-			require.Equal(t, transactionHashes(block), byNumber.Transactions, "transaction hashes of the block")
-
-			byHash := getBlockByHash(t, chain, block.Hash())
-			require.Equal(t, block.Hash(), byHash.Hash, "block hash reported by eth_getBlockByHash")
-			require.Equal(t, block.NumberU64(), uint64(byHash.Number), "block number")
-		})
-	}
-}
-
-// TestReplay_BlockTransactionsKeepTheirRecordedHashes checks that the
-// transactions of the replayed blocks are reported with the hashes and in the
-// order of the recorded chain, and thus with the recorded transaction indexes.
-func TestReplay_BlockTransactionsKeepTheirRecordedHashes(t *testing.T) {
-	chain := newReplayedChain(t)
-
-	for _, block := range chain.allBlocks() {
-		if len(block.Transactions()) == 0 {
-			continue
-		}
-		t.Run(fmt.Sprintf("block_%d", block.NumberU64()), func(t *testing.T) {
-			served := getBlockWithTransactions(t, chain, block.NumberU64())
-			require.Len(t, served.Transactions, len(block.Transactions()),
-				"number of transactions in block %d", block.NumberU64())
-
+			number := hexutil.Uint64(block.NumberU64())
+			hashes := make([]common.Hash, 0, len(block.Transactions()))
+			transactions := make([]rpcTransaction, 0, len(block.Transactions()))
 			for index, tx := range block.Transactions() {
-				served := served.Transactions[index]
-				require.Equal(t, tx.Hash(), served.Hash,
-					"hash of transaction %d of block %d", index, block.NumberU64())
-				require.Equal(t, block.Hash(), served.BlockHash, "block hash of the transaction")
-				require.Equal(t, block.NumberU64(), uint64(served.BlockNumber), "block number of the transaction")
-				require.Equal(t, uint64(index), uint64(served.TransactionIndex), "index of the transaction")
+				hashes = append(hashes, tx.Hash())
+				transactions = append(transactions, rpcTransaction{
+					rpcPosition: rpcPosition{block.Hash(), number, hexutil.Uint64(index)},
+					Hash:        tx.Hash(),
+				})
+			}
+			want := rpcBlock[common.Hash]{
+				Hash:             block.Hash(),
+				Number:           number,
+				ParentHash:       block.ParentHash(),
+				TransactionsRoot: block.TxHash(),
+				Transactions:     hashes,
+			}
+			require.Equal(t, want, callRPC[rpcBlock[common.Hash]](t, chain, "eth_getBlockByNumber", number, false))
+			require.Equal(t, want, callRPC[rpcBlock[common.Hash]](t, chain, "eth_getBlockByHash", block.Hash(), false))
+
+			full := callRPC[rpcBlock[rpcTransaction]](t, chain, "eth_getBlockByNumber", number, true)
+			require.Equal(t, transactions, full.Transactions)
+			for _, tx := range transactions {
+				require.Equal(t, tx, callRPC[rpcTransaction](t, chain, "eth_getTransactionByHash", tx.Hash))
+				receipt := callRPC[rpcReceipt](t, chain, "eth_getTransactionReceipt", tx.Hash)
+				require.Equal(t, rpcReceipt{tx.rpcPosition, tx.Hash}, receipt)
 			}
 		})
 	}
 }
 
-// TestReplay_TransactionsAreIndexedUnderTheirRecordedHashes checks that the
-// transaction index the replay committed to the EVM store resolves every
-// recorded transaction hash back to the position the transaction has in the
-// recorded chain, and that its receipt is filed under the same hashes. This
-// covers the production index path rather than the block history the backend
-// reports.
-func TestReplay_TransactionsAreIndexedUnderTheirRecordedHashes(t *testing.T) {
-	chain := newReplayedChain(t)
+// The types below are the parts of the RPC results the test looks at. The
+// transactions of a block are either hashes or full transactions.
 
-	for _, block := range chain.allBlocks() {
-		if len(block.Transactions()) == 0 {
-			continue
-		}
-		t.Run(fmt.Sprintf("block_%d", block.NumberU64()), func(t *testing.T) {
-			for index, tx := range block.Transactions() {
-				var served rpcTransaction
-				callRPC(t, chain, "eth_getTransactionByHash", &served, tx.Hash())
-				require.Equal(t, tx.Hash(), served.Hash, "hash of the transaction")
-				require.Equal(t, block.Hash(), served.BlockHash, "block hash of the transaction")
-				require.Equal(t, block.NumberU64(), uint64(served.BlockNumber), "block number of the transaction")
-				require.Equal(t, uint64(index), uint64(served.TransactionIndex), "index of the transaction")
-
-				var receipt rpcReceipt
-				callRPC(t, chain, "eth_getTransactionReceipt", &receipt, tx.Hash())
-				require.Equal(t, tx.Hash(), receipt.TransactionHash, "transaction hash of the receipt")
-				require.Equal(t, block.Hash(), receipt.BlockHash, "block hash of the receipt")
-				require.Equal(t, block.NumberU64(), uint64(receipt.BlockNumber), "block number of the receipt")
-				require.Equal(t, uint64(index), uint64(receipt.TransactionIndex), "transaction index of the receipt")
-			}
-		})
-	}
-}
-
-// rpcBlock is the part of an eth_getBlockBy* result the hash checks look at.
-// Its transactions are the hashes a lookup with fullTx = false reports.
-type rpcBlock struct {
+type rpcBlock[Transaction any] struct {
 	Hash             common.Hash    `json:"hash"`
 	Number           hexutil.Uint64 `json:"number"`
 	ParentHash       common.Hash    `json:"parentHash"`
 	TransactionsRoot common.Hash    `json:"transactionsRoot"`
-	Transactions     []common.Hash  `json:"transactions"`
+	Transactions     []Transaction  `json:"transactions"`
 }
 
-// rpcBlockWithTransactions is a block whose transactions a lookup with
-// fullTx = true reported in full.
-type rpcBlockWithTransactions struct {
-	Hash         common.Hash      `json:"hash"`
-	Number       hexutil.Uint64   `json:"number"`
-	Transactions []rpcTransaction `json:"transactions"`
+type rpcPosition struct {
+	BlockHash        common.Hash    `json:"blockHash"`
+	BlockNumber      hexutil.Uint64 `json:"blockNumber"`
+	TransactionIndex hexutil.Uint64 `json:"transactionIndex"`
 }
 
-// rpcTransaction is the part of a transaction result the hash checks look at.
 type rpcTransaction struct {
-	Hash             common.Hash    `json:"hash"`
-	BlockHash        common.Hash    `json:"blockHash"`
-	BlockNumber      hexutil.Uint64 `json:"blockNumber"`
-	TransactionIndex hexutil.Uint64 `json:"transactionIndex"`
+	rpcPosition
+	Hash common.Hash `json:"hash"`
 }
 
-// rpcReceipt is the part of an eth_getTransactionReceipt result the hash checks
-// look at.
 type rpcReceipt struct {
-	TransactionHash  common.Hash    `json:"transactionHash"`
-	BlockHash        common.Hash    `json:"blockHash"`
-	BlockNumber      hexutil.Uint64 `json:"blockNumber"`
-	TransactionIndex hexutil.Uint64 `json:"transactionIndex"`
+	rpcPosition
+	TransactionHash common.Hash `json:"transactionHash"`
 }
 
-// getBlockByNumber requests a block by number, reporting its transactions as
-// hashes.
-func getBlockByNumber(t *testing.T, chain *replayedChain, number uint64) rpcBlock {
+// callRPC performs a JSON-RPC call through the chain's dispatcher and decodes the
+// result. An error or a null result fails the test.
+func callRPC[Result any](t *testing.T, chain *replayedChain, method string, params ...any) Result {
 	t.Helper()
-	var block rpcBlock
-	callRPC(t, chain, "eth_getBlockByNumber", &block, hexutil.Uint64(number), false)
-	return block
-}
-
-// getBlockByHash requests a block by hash, reporting its transactions as hashes.
-func getBlockByHash(t *testing.T, chain *replayedChain, hash common.Hash) rpcBlock {
-	t.Helper()
-	var block rpcBlock
-	callRPC(t, chain, "eth_getBlockByHash", &block, hash, false)
-	return block
-}
-
-// getBlockWithTransactions requests a block by number, reporting its
-// transactions in full.
-func getBlockWithTransactions(t *testing.T, chain *replayedChain, number uint64) rpcBlockWithTransactions {
-	t.Helper()
-	var block rpcBlockWithTransactions
-	callRPC(t, chain, "eth_getBlockByNumber", &block, hexutil.Uint64(number), true)
-	return block
-}
-
-// callRPC performs a JSON-RPC call through the chain's dispatcher and decodes
-// the result into out. A transport failure, an RPC error or a null result fails
-// the test.
-func callRPC(t *testing.T, chain *replayedChain, method string, out any, params ...any) {
-	t.Helper()
-
-	request, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  method,
-		"params":  params,
-	})
-	require.NoError(t, err, "failed to encode the %s request", method)
-
+	request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	require.NoError(t, err)
 	raw, err := chain.dispatcher.Call(t.Context(), request)
-	require.NoError(t, err, "%s call failed", method)
+	require.NoError(t, err)
 
 	var response struct {
-		Result json.RawMessage `json:"result"`
+		Result *Result         `json:"result"`
 		Error  json.RawMessage `json:"error"`
 	}
-	require.NoError(t, json.Unmarshal(raw, &response), "failed to decode the %s response", method)
-	require.Nil(t, response.Error, "%s reported an error: %s", method, string(response.Error))
-	require.NotEqual(t, "null", string(response.Result), "%s reported no result", method)
-
-	require.NoError(t, json.Unmarshal(response.Result, out), "failed to decode the %s result", method)
-}
-
-// allBlocks returns the recorded chain, starting at the genesis block.
-func (c *replayedChain) allBlocks() []*types.Block {
-	return append([]*types.Block{c.genesis.ToBlock()}, c.rawBlocks...)
-}
-
-// transactionHashes returns the hashes of the block's transactions in their
-// recorded order. An empty block has an empty, non-nil list, which is what a
-// block without transactions is reported with.
-func transactionHashes(block *types.Block) []common.Hash {
-	hashes := make([]common.Hash, 0, len(block.Transactions()))
-	for _, tx := range block.Transactions() {
-		hashes = append(hashes, tx.Hash())
-	}
-	return hashes
+	require.NoError(t, json.Unmarshal(raw, &response))
+	require.Empty(t, response.Error, method)
+	require.NotNil(t, response.Result, "%s reported no result", method)
+	return *response.Result
 }

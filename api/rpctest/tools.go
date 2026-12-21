@@ -83,46 +83,32 @@ func ToHexBytes(b []byte) *hexutil.Bytes {
 	return &hb
 }
 
-// ConvertBlock converts a recorded go-ethereum block, together with the receipts
-// of its transactions, into an entry of the fake backend's block history.
-//
-// The header is taken as recorded: it is the block the RPC layer must report, even
-// when the receipts were produced by re-executing the block elsewhere. Receipts
-// are looked up by transaction hash and may be missing, in which case the
-// transaction is recorded without one.
-func ConvertBlock(block *types.Block, receipts map[common.Hash]*types.Receipt) Block {
+// ConvertBlock converts a recorded go-ethereum block into an entry of the fake
+// backend's block history, without receipts. The header is taken as recorded.
+func ConvertBlock(block *types.Block) Block {
 	header := block.Header()
 
 	result := Block{
-		Number:     header.Number.Uint64(),
-		Time:       header.Time,
-		Hash:       block.Hash(),
-		ParentHash: header.ParentHash,
-		BaseFee:    header.BaseFee,
-		Difficulty: header.Difficulty,
-		GasLimit:   header.GasLimit,
-		GasUsed:    header.GasUsed,
-		Root:       header.Root,
-		TxHash:     header.TxHash,
+		Number:       header.Number.Uint64(),
+		Time:         header.Time,
+		Hash:         block.Hash(),
+		ParentHash:   header.ParentHash,
+		PrevRandao:   header.MixDigest,
+		BaseFee:      header.BaseFee,
+		Difficulty:   header.Difficulty,
+		GasLimit:     header.GasLimit,
+		GasUsed:      header.GasUsed,
+		Root:         header.Root,
+		TxHash:       header.TxHash,
+		Transactions: make(map[common.Hash]*Transaction, len(block.Transactions())),
 	}
-
-	// Set PrevRandao (MixDigest in the header, used as PREVRANDAO post-merge)
-	if header.MixDigest != (common.Hash{}) {
-		result.PrevRandao = header.MixDigest
-	}
-
-	if len(block.Transactions()) > 0 {
-		result.Transactions = make(map[common.Hash]*Transaction, len(block.Transactions()))
-		for i, tx := range block.Transactions() {
-			result.Transactions[tx.Hash()] = NewTransaction(
-				tx,
-				header.Number.Uint64(),
-				uint64(i),
-				receipts[tx.Hash()],
-			)
+	for i, tx := range block.Transactions() {
+		result.Transactions[tx.Hash()] = &Transaction{
+			tx:          tx,
+			blockNumber: result.Number,
+			txIndex:     uint64(i),
 		}
 	}
-
 	return result
 }
 

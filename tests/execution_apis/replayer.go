@@ -21,7 +21,6 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/api/rpctest"
 	"github.com/0xsoniclabs/sonic/gossip"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
@@ -29,6 +28,7 @@ import (
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/Fantom-foundation/lachesis-base/hash"
+	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/Fantom-foundation/lachesis-base/kvdb/memorydb"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -39,94 +39,69 @@ import (
 )
 
 // BuildBackendFromReplay executes a recorded chain and returns an RPC backend
-// serving the result.
+// serving the result. rawBlocks are the blocks after the genesis block, in order.
 //
 // The blocks are run by Sonic's ledger and transaction processing, but in the
 // environment recorded in their headers rather than in one derived from Sonic's
 // rules; see recordedEVM. The ledger commits the world state, its archive, the
-// receipts and the log index to the evmstore.Store the live node uses, so that
-// the RPC layer reads what Sonic wrote.
-//
-// The block history the backend serves consists of the recorded headers.
-//
-// Along with the backend, the EVM store is returned: the log-filter API is served
-// from its indexes rather than from the block history.
-//
-// rawBlocks are the blocks after the genesis block, in order. The store is closed
-// when the test ends.
+// transactions, the receipts and the log index to the evmstore.Store the live node
+// uses, so that the RPC layer reads what Sonic wrote; see replayBackend. The block
+// history consists of the recorded blocks.
 func BuildBackendFromReplay(
 	t *testing.T,
 	genesis *core.Genesis,
 	rawBlocks []*types.Block,
-) (ethapi.Backend, *evmstore.Store, error) {
-
+) (*replayBackend, error) {
 	chainConfig := genesis.Config
-	if chainConfig == nil || chainConfig.ChainID == nil {
-		return nil, nil, fmt.Errorf("genesis is missing a chain config with a chain ID")
-	}
-	chainID := chainConfig.ChainID.Uint64()
-
 	// The Sonic rules do not express the replayed chain's fork schedule (the chain
 	// config does), but the RPC layer still consults them, so they have to follow
 	// the chain's upgrade history.
 	upgrades, err := rpctest.UpgradesFromChainConfigAndHistory(chainConfig, rawBlocks)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to derive network rules from chain config: %w", err)
+		return nil, fmt.Errorf("failed to derive network rules from chain config: %w", err)
 	}
-	replay, err := replayChain(t, genesis, rawBlocks)
+	store, err := replayChain(t, genesis, rawBlocks)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	evmStore := replay.evmStore
+	headState, err := store.GetLiveStateDb(hash.Hash(store.GetLatestBlock().StateRoot))
+	if err != nil {
+		return nil, fmt.Errorf("failed to open the head state: %w", err)
+	}
 
-	// Historic-state requests are served from the archive the replay committed,
-	// so that a query for an old block reports the state as of that block rather
-	// than the state at the head of the chain.
+	// Historic-state requests are served from the archive the replay committed.
+	// Its roots are Sonic's: the recorded ones are over a different state encoding.
 	stateAt := func(number uint64) (state.StateDB, error) {
-		root, found := replay.stateRoots[number]
-		if !found {
-			return nil, fmt.Errorf("no state root recorded for block %d", number)
+		block := store.GetBlock(idx.Block(number))
+		if block == nil {
+			return nil, fmt.Errorf("block %d was not replayed", number)
 		}
-		return evmStore.GetBlockStateDb(new(big.Int).SetUint64(number), root)
+		return store.GetBlockStateDb(new(big.Int).SetUint64(number), block.StateRoot)
 	}
 
+	history := []rpctest.Block{rpctest.ConvertBlock(genesis.ToBlock())}
+	for _, block := range rawBlocks {
+		history = append(history, rpctest.ConvertBlock(block))
+	}
 	builder := rpctest.NewBackendBuilder(t).
-		WithChainID(chainID).
+		WithChainID(chainConfig.ChainID.Uint64()).
 		WithEvmChainConfig(chainConfig).
-		WithStateDB(replay.headState).
+		WithStateDB(headState).
 		WithStateProvider(stateAt).
-		// The RPC paths that re-execute a message must use the same VM semantics
-		// the blocks were replayed under. Sonic's excess-gas charge is what
-		// separates the two: it burns 10% of the gas a message leaves unused, so a
-		// traced or estimated call would report more gas than the recorded
-		// receipts do.
+		// Messages have to be re-executed with the VM semantics the blocks were
+		// replayed with. Otherwise, Sonic's excess-gas charge would make a traced or
+		// estimated call report more gas than the recorded receipts do.
 		WithEthereumVmSemantics().
-		WithBlockHistory(replay.blocks)
+		WithBlockHistory(history)
 	for height, effective := range upgrades {
 		builder = builder.WithUpgrade(height, effective)
 	}
-	return builder.Build(), evmStore, nil
-}
-
-// replayResult is what a replay leaves behind for an RPC backend to serve.
-type replayResult struct {
-	// blocks is the recorded block history, in order, starting at the genesis block.
-	blocks []rpctest.Block
-	// headState is the world state produced by the last replayed block.
-	headState state.StateDB
-	// evmStore holds the receipts, the transaction positions, the log index and
-	// the archive the replay committed.
-	evmStore *evmstore.Store
-	// stateRoots maps a block number to the Sonic world-state root the replay
-	// produced for it, which is the root the archive state of that block is
-	// verified against. The recorded chain's own roots cannot be used: they are
-	// Ethereum roots over a different state encoding.
-	stateRoots map[uint64]common.Hash
+	return &replayBackend{Backend: builder.Build(), evmStore: store.Store}, nil
 }
 
 // replayChain executes the recorded blocks on top of the genesis allocation and
-// returns the resulting block history, states and EVM store. Every block has to
-// use the recorded amount of gas and produce the recorded receipts.
+// returns the store holding the result, which is closed when the test ends. Every
+// block has to use the recorded amount of gas and produce the recorded receipts.
 //
 // Block rewards, withdrawals and the system calls other than the one of EIP-2935
 // are not applied, so the state may differ from the recorded chain's in their
@@ -135,18 +110,18 @@ func replayChain(
 	t *testing.T,
 	genesis *core.Genesis,
 	rawBlocks []*types.Block,
-) (*replayResult, error) {
-	store := evmstore.NewStore(memorydb.New(), gossip.MemTestStoreConfig(t.TempDir()).EVM, nil)
-	if err := store.Open(); err != nil {
+) (*recordedChainStore, error) {
+	evmStore := evmstore.NewStore(memorydb.New(), gossip.MemTestStoreConfig(t.TempDir()).EVM, nil)
+	if err := evmStore.Open(); err != nil {
 		return nil, fmt.Errorf("failed to open EVM store: %w", err)
 	}
 	t.Cleanup(func() {
-		if err := store.Close(); err != nil {
+		if err := evmStore.Close(); err != nil {
 			t.Errorf("failed to close EVM store: %v", err)
 		}
 	})
 
-	db, err := openLiveState(store)
+	db, err := openLiveState(evmStore)
 	if err != nil {
 		return nil, err
 	}
@@ -154,48 +129,19 @@ func replayChain(
 		return nil, err
 	}
 
-	result, err := replayOnLedger(store, genesis, rawBlocks, db.GetStateHash())
-	if err != nil {
-		return nil, err
-	}
-	headRoot := result.stateRoots[uint64(len(rawBlocks))]
-	if result.headState, err = store.GetLiveStateDb(hash.Hash(headRoot)); err != nil {
-		return nil, fmt.Errorf("failed to open the head state: %w", err)
-	}
-	return result, nil
-}
-
-// replayOnLedger executes the recorded blocks on a ledger over the given store,
-// whose state holds the genesis allocation and has the given root. The head state
-// of the result is not set.
-func replayOnLedger(
-	store *evmstore.Store,
-	genesis *core.Genesis,
-	rawBlocks []*types.Block,
-	genesisRoot common.Hash,
-) (*replayResult, error) {
-	genesisBlock := genesis.ToBlock()
+	store := newRecordedChainStore(evmStore, genesis.ToBlock(), rawBlocks, db.GetStateHash())
 	ledger := gossip.NewLedger(
-		newRecordedChainStore(store, genesisBlock, rawBlocks, genesisRoot),
+		store,
 		newRecordedEVM(genesis.Config, rawBlocks),
 		nil,  // no block feed
 		true, // index transactions
 	)
-
-	result := &replayResult{
-		blocks:     []rpctest.Block{rpctest.ConvertBlock(genesisBlock, nil)},
-		evmStore:   store,
-		stateRoots: map[uint64]common.Hash{0: genesisRoot},
-	}
 	for _, block := range rawBlocks {
-		candidate, err := replayBlock(ledger, genesis.Config, block)
-		if err != nil {
+		if err := replayBlock(ledger, genesis.Config, block); err != nil {
 			return nil, fmt.Errorf("failed to replay block %d: %w", block.NumberU64(), err)
 		}
-		result.blocks = append(result.blocks, rpctest.ConvertBlock(block, receiptsByTxHash(candidate.Receipts)))
-		result.stateRoots[block.NumberU64()] = candidate.Block.StateRoot
 	}
-	return result, nil
+	return store, nil
 }
 
 // replayBlock executes a recorded block on top of the ledger's head, checks the
@@ -204,13 +150,13 @@ func replayBlock(
 	ledger gossip.Ledger,
 	chainConfig *params.ChainConfig,
 	block *types.Block,
-) (*gossip.BlockCandidate, error) {
+) error {
 	head, err := ledger.Head()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if next := head.Block().Number + 1; next != block.NumberU64() {
-		return nil, fmt.Errorf("the next block of the ledger is %d", next)
+		return fmt.Errorf("the next block of the ledger is %d", next)
 	}
 
 	// The epoch and the rules do not matter: recordedEVM ignores them.
@@ -222,17 +168,17 @@ func replayBlock(
 		Rules:                    opera.Rules{NetworkID: chainConfig.ChainID.Uint64()},
 	}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to begin: %w", err)
+		return fmt.Errorf("failed to begin: %w", err)
 	}
 	executing.Run(block.Transactions())
 	finalized, err := executing.Finalize()
 	if err != nil {
-		return nil, fmt.Errorf("failed to finalize: %w", err)
+		return fmt.Errorf("failed to finalize: %w", err)
 	}
 
 	candidate := finalized.Candidate()
 	if err := checkCandidate(candidate, chainConfig, block); err != nil {
-		return nil, err
+		return err
 	}
 
 	// Sonic's header differs from the recorded one, and so does its hash.
@@ -243,7 +189,7 @@ func replayBlock(
 		}
 	}
 	finalized.Commit().Publish()
-	return candidate, nil
+	return nil
 }
 
 // checkCandidate checks the gas and the receipts of an executed block against the
@@ -312,13 +258,4 @@ func applyGenesisAlloc(db state.StateDB, accounts types.GenesisAlloc) error {
 		return fmt.Errorf("failed to commit the genesis allocation: %w", err)
 	}
 	return nil
-}
-
-// receiptsByTxHash indexes receipts by the hash of the transaction they belong to.
-func receiptsByTxHash(receipts types.Receipts) map[common.Hash]*types.Receipt {
-	byHash := make(map[common.Hash]*types.Receipt, len(receipts))
-	for _, receipt := range receipts {
-		byHash[receipt.TxHash] = receipt
-	}
-	return byHash
 }

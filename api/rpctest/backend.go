@@ -47,7 +47,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
-	notify "github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 )
@@ -92,22 +91,8 @@ type Transaction struct {
 	receipt     *types.Receipt
 }
 
-// NewTransaction creates a Transaction with the given parameters.
-// receipt may be nil for tests that don't require receipt data.
-func NewTransaction(tx *types.Transaction, blockNumber uint64, txIndex uint64, receipt *types.Receipt) *Transaction {
-	return &Transaction{
-		tx:          tx,
-		blockNumber: blockNumber,
-		txIndex:     txIndex,
-		receipt:     receipt,
-	}
-}
-
-// backendBuilder accumulates the configuration of a fakeBackend. It holds the
-// backend by pointer because fakeBackend contains an event feed, which must not
-// be copied.
 type backendBuilder struct {
-	be *fakeBackend
+	be fakeBackend
 }
 
 // NewBackendBuilder creates a new backendBuilder with default values for all fields of the fakeBackend.
@@ -139,7 +124,7 @@ type backendBuilder struct {
 //		}
 func NewBackendBuilder(t *testing.T) backendBuilder {
 	return backendBuilder{
-		be: &fakeBackend{
+		be: fakeBackend{
 			chainID:      opera.FakeNetworkID,
 			state:        NewTestState(t),
 			blockHistory: defaultBlockHistory(),
@@ -300,7 +285,7 @@ func (b backendBuilder) Build() *fakeBackend {
 		b.be.upgrades = make(map[idx.Block]opera.Upgrades)
 		b.be.upgrades[0] = opera.GetBrioUpgrades()
 	}
-	return b.be
+	return &b.be
 }
 
 // defaultBlockHistory returns a default block history with a single block (number 1, hash "0x1").
@@ -330,7 +315,6 @@ type fakeBackend struct {
 	state        *testState
 	stateAt      func(blockNumber uint64) (state.StateDB, error)
 	pool         TxPool
-	txFeed       notify.Feed
 	blockHistory []Block
 	upgrades     map[idx.Block]opera.Upgrades
 
@@ -561,32 +545,12 @@ func (b *fakeBackend) SendTx(ctx context.Context, signedTx *types.Transaction) e
 	return b.pool.AddLocal(signedTx)
 }
 
-func (b *fakeBackend) GetPoolTransactions() (types.Transactions, error) {
-	return types.Transactions{}, nil
-}
-
 func (b *fakeBackend) GetPoolTransaction(txHash common.Hash) *types.Transaction {
 	return nil
 }
 
 func (b *fakeBackend) GetPoolNonce(ctx context.Context, addr common.Address) (uint64, error) {
 	return b.state.GetNonce(addr), nil
-}
-
-func (b *fakeBackend) Stats() (pending int, queued int) {
-	return 0, 0
-}
-
-func (b *fakeBackend) TxPoolContent() (map[common.Address]types.Transactions, map[common.Address]types.Transactions) {
-	return map[common.Address]types.Transactions{}, map[common.Address]types.Transactions{}
-}
-
-func (b *fakeBackend) TxPoolContentFrom(addr common.Address) (types.Transactions, types.Transactions) {
-	return types.Transactions{}, types.Transactions{}
-}
-
-func (b *fakeBackend) SubscribeNewTxsNotify(ch chan<- evmcore.NewTxsNotify) notify.Subscription {
-	return b.txFeed.Subscribe(ch)
 }
 
 func (b *fakeBackend) StateAndBlockByNumberOrHash(ctx context.Context, blockNrOrHash rpc.BlockNumberOrHash) (state.StateDB, *evmcore.EvmBlock, error) {
@@ -713,26 +677,6 @@ func (b *fakeBackend) GetReceiptsByNumber(ctx context.Context, number rpc.BlockN
 		receipts = append(receipts, tx.receipt)
 	}
 	return receipts, nil
-}
-
-// FetchReceiptsForBlock returns receipts for the given block.
-func (b *fakeBackend) FetchReceiptsForBlock(block *evmcore.EvmBlock) types.Receipts {
-	if block == nil {
-		return nil
-	}
-	for _, blk := range b.blockHistory {
-		if blk.Number == block.Number.Uint64() {
-			ordered := orderTransactionsByIndex(blk.Transactions)
-			receipts := make(types.Receipts, 0, len(ordered))
-			for _, tx := range ordered {
-				if tx.receipt != nil {
-					receipts = append(receipts, tx.receipt)
-				}
-			}
-			return receipts
-		}
-	}
-	return nil
 }
 
 func orderTransactionsByIndex(txs map[common.Hash]*Transaction) []*Transaction {

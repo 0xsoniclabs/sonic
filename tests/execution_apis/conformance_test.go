@@ -18,14 +18,12 @@ package execution_apis
 
 import (
 	"flag"
-	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/0xsoniclabs/sonic/api/ethapi"
 	"github.com/0xsoniclabs/sonic/gossip"
-	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	"github.com/0xsoniclabs/sonic/gossip/filters"
 	"github.com/Fantom-foundation/lachesis-base/utils/cachescale"
 	"github.com/ethereum/go-ethereum/core"
@@ -211,12 +209,12 @@ func newReplayedChain(t *testing.T) *replayedChain {
 	}
 
 	// Build a backend serving the replayed chain.
-	backend, evmStore, err := BuildBackendFromReplay(t, genesis, rawBlocks)
+	backend, err := BuildBackendFromReplay(t, genesis, rawBlocks)
 	if err != nil {
 		t.Fatalf("Failed to build backend from replay: %v", err)
 	}
 
-	dispatcher, err := NewDispatcher(buildAPIs(t, backend, evmStore))
+	dispatcher, err := NewDispatcher(buildAPIs(t, backend))
 	if err != nil {
 		t.Fatalf("Failed to create dispatcher: %v", err)
 	}
@@ -231,14 +229,9 @@ func newReplayedChain(t *testing.T) *replayedChain {
 	}
 }
 
-// buildAPIs creates the RPC API list using the ethapi handlers. The log filters
-// are served from the replay's EVM store, which holds the receipts and the log
-// index the replay committed.
-func buildAPIs(t *testing.T, backend ethapi.Backend, evmStore *evmstore.Store) []rpc.API {
-	filterAPI := filters.NewPublicFilterAPI(
-		newFiltersBackend(backend, evmStore),
-		filters.DefaultConfig(),
-	)
+// buildAPIs creates the production RPC API handlers over the replayed chain.
+func buildAPIs(t *testing.T, backend *replayBackend) []rpc.API {
+	filterAPI := filters.NewPublicFilterAPI(backend, filters.DefaultConfig())
 	t.Cleanup(func() { filters.StopPublicFilterAPI(filterAPI) })
 
 	// The debug API's response limits are taken from the production defaults.
@@ -246,26 +239,11 @@ func buildAPIs(t *testing.T, backend ethapi.Backend, evmStore *evmstore.Store) [
 
 	nonceLock := new(ethapi.AddrLocker)
 	return []rpc.API{
-		{
-			Namespace: "eth",
-			Service:   ethapi.NewPublicEthereumAPI(backend),
-		},
-		{
-			Namespace: "eth",
-			Service:   ethapi.NewPublicBlockChainAPI(backend),
-		},
-		{
-			Namespace: "net",
-			Service:   &netAPI{chainID: backend.ChainID().Uint64()},
-		},
-		{
-			Namespace: "eth",
-			Service:   ethapi.NewPublicTransactionPoolAPI(backend, nonceLock),
-		},
-		{
-			Namespace: "eth",
-			Service:   filterAPI,
-		},
+		{Namespace: "eth", Service: ethapi.NewPublicEthereumAPI(backend)},
+		{Namespace: "eth", Service: ethapi.NewPublicBlockChainAPI(backend)},
+		{Namespace: "net", Service: ethapi.NewPublicNetAPI(nil, backend.ChainID().Uint64())},
+		{Namespace: "eth", Service: ethapi.NewPublicTransactionPoolAPI(backend, nonceLock)},
+		{Namespace: "eth", Service: filterAPI},
 		{
 			Namespace: "debug",
 			Service: ethapi.NewPublicDebugAPI(
@@ -275,19 +253,6 @@ func buildAPIs(t *testing.T, backend ethapi.Backend, evmStore *evmstore.Store) [
 				false, // JS tracers are not part of the spec
 			),
 		},
-		{
-			Namespace: "txpool",
-			Service:   ethapi.NewPublicTxPoolAPI(backend),
-		},
+		{Namespace: "txpool", Service: ethapi.NewPublicTxPoolAPI(backend)},
 	}
-}
-
-// netAPI implements the net namespace for conformance tests.
-type netAPI struct {
-	chainID uint64
-}
-
-// Version returns the network ID.
-func (api *netAPI) Version() string {
-	return new(big.Int).SetUint64(api.chainID).String()
 }
