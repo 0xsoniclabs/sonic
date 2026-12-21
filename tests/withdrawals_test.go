@@ -18,6 +18,7 @@ package tests
 
 import (
 	"bytes"
+	"encoding/json"
 	"math/big"
 	"testing"
 
@@ -60,6 +61,19 @@ func TestWithdrawalFieldsInBlocks(t *testing.T) {
 			require.Empty(block.Withdrawals())
 			require.Equal(types.EmptyWithdrawalsHash, *block.Header().WithdrawalsHash, "block %d", i)
 		}
+	})
+
+	t.Run("block JSON reports an empty withdrawals list", func(t *testing.T) {
+		require := require.New(t)
+
+		// ethclient decodes a missing list and an empty one alike, so the
+		// field is read from the raw response.
+		var block map[string]json.RawMessage
+		err := client.Client().CallContext(t.Context(), &block, "eth_getBlockByNumber", "latest", false)
+		require.NoError(err)
+		withdrawals, present := block["withdrawals"]
+		require.True(present, "block JSON misses the withdrawals field")
+		require.JSONEq(`[]`, string(withdrawals))
 	})
 
 	t.Run("blocks are healthy to be RLP encoded and decoded", func(t *testing.T) {

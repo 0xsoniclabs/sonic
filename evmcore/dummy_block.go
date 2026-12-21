@@ -212,6 +212,10 @@ type EvmBlockJson struct {
 	Txs    []interface{}   `json:"transactions"`
 	Size   *hexutil.Uint64 `json:"size"` // RLP encoded storage size of the block
 	Uncles []common.Hash   `json:"uncles"`
+	// Withdrawals is set for blocks that report a withdrawals root. Sonic
+	// blocks carry no withdrawals, so it points to an empty list then, which
+	// encodes as [] as in any post-Shanghai block; nil omits the field.
+	Withdrawals *types.Withdrawals `json:"withdrawals,omitempty"`
 }
 
 func (h *EvmHeader) ToJson(receipts types.Receipts) *EvmHeaderJson {
