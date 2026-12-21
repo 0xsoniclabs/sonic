@@ -610,7 +610,7 @@ func (b *fakeBackend) StateAndBlockByNumberOrHash(ctx context.Context, blockNrOr
 	}
 
 	if block == nil {
-		return nil, nil, errors.New("block not found")
+		return nil, nil, errors.New("header not found")
 	}
 	if block.Number == nil {
 		return nil, nil, errors.New("block number is nil")

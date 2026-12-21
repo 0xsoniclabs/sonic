@@ -696,7 +696,7 @@ func Test_FakeBackend_UnknownBlock_IsReportedAsAnError(t *testing.T) {
 	for name, block := range tests {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := be.StateAndBlockByNumberOrHash(t.Context(), block)
-			require.ErrorContains(t, err, "block not found")
+			require.EqualError(t, err, "header not found")
 			_, err = be.ResolveRpcBlockNumberOrHash(t.Context(), block)
 			require.ErrorContains(t, err, "block not found")
 		})
