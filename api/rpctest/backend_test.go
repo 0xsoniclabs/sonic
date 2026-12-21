@@ -249,6 +249,29 @@ func Test_FakeBackend_BlockByNumber(t *testing.T) {
 	}
 }
 
+func Test_FakeBackend_UnknownBlockHash_AnswersLikeTheRealBackend(t *testing.T) {
+	require := require.New(t)
+	be := NewBackendBuilder(t).
+		WithBlockHistory([]Block{{Number: 1, Hash: common.HexToHash("0x1")}}).
+		Build()
+	unknown := common.HexToHash("0xdeadbeef")
+	selector := rpc.BlockNumberOrHashWithHash(unknown, false)
+
+	header, err := be.HeaderByHash(t.Context(), unknown)
+	require.NoError(err)
+	require.Nil(header)
+
+	block, err := be.BlockByHash(t.Context(), unknown)
+	require.NoError(err)
+	require.Nil(block)
+
+	_, err = be.ResolveRpcBlockNumberOrHash(t.Context(), selector)
+	require.EqualError(err, "block not found")
+
+	_, _, err = be.StateAndBlockByNumberOrHash(t.Context(), selector)
+	require.EqualError(err, "header not found")
+}
+
 func Test_FakeBackend_GetReceiptsByNumber(t *testing.T) {
 
 	be := NewBackendBuilder(t).

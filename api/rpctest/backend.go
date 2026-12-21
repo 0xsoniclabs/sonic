@@ -259,7 +259,7 @@ func (b *fakeBackend) HeaderByHash(ctx context.Context, hash common.Hash) (*evmc
 			return ToEvmHeader(block), nil
 		}
 	}
-	return nil, errors.New("block header not found")
+	return nil, nil
 }
 
 func (b *fakeBackend) BlockByNumber(ctx context.Context, number rpc.BlockNumber) (*evmcore.EvmBlock, error) {
@@ -281,6 +281,9 @@ func (b *fakeBackend) ResolveRpcBlockNumberOrHash(ctx context.Context, blockNrOr
 		if err != nil {
 			return 0, err
 		}
+		if header == nil {
+			return 0, errors.New("block not found")
+		}
 		return idx.Block(header.Number.Uint64()), nil
 	}
 	block, err := b.blockByNumber(*blockNrOrHash.BlockNumber)
@@ -292,7 +295,7 @@ func (b *fakeBackend) ResolveRpcBlockNumberOrHash(ctx context.Context, blockNrOr
 
 func (b *fakeBackend) BlockByHash(ctx context.Context, hash common.Hash) (*evmcore.EvmBlock, error) {
 	header, err := b.HeaderByHash(ctx, hash)
-	if err != nil {
+	if header == nil || err != nil {
 		return nil, err
 	}
 	return &evmcore.EvmBlock{
@@ -353,6 +356,9 @@ func (b *fakeBackend) StateAndBlockByNumberOrHash(ctx context.Context, blockNrOr
 		return nil, nil, errors.New("invalid block number or hash")
 	}
 
+	if block == nil {
+		return nil, nil, errors.New("header not found")
+	}
 	if block.Number == nil {
 		return nil, nil, errors.New("block number is nil")
 	}
