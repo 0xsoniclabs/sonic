@@ -399,9 +399,13 @@ func TestSimulateV1_SingleCall_ReturnsFullTxResult(t *testing.T) {
 	from := common.Address{1}
 	to := common.Address{2}
 	gas := hexutil.Uint64(21_000)
+	blockTime := hexutil.Uint64(0x1234)
 	opts := simOpts{
 		BlockStateCalls: []simBlock{
-			{Calls: []TransactionArgs{{From: &from, To: &to, Gas: &gas}}},
+			{
+				BlockOverrides: &simBlockOverrides{Time: &blockTime},
+				Calls:          []TransactionArgs{{From: &from, To: &to, Gas: &gas}},
+			},
 		},
 		ReturnFullTransactions: true,
 	}
@@ -419,7 +423,11 @@ func TestSimulateV1_SingleCall_ReturnsFullTxResult(t *testing.T) {
 
 	var blockJson map[string]interface{}
 	require.NoError(t, json.Unmarshal(blockBytes, &blockJson))
-	require.Equal(t, from, common.HexToAddress(blockJson["transactions"].([]interface{})[0].(map[string]interface{})["from"].(string)))
+	require.Equal(t, "0x1234", blockJson["timestamp"])
+	tx := blockJson["transactions"].([]interface{})[0].(map[string]interface{})
+	require.Equal(t, from, common.HexToAddress(tx["from"].(string)))
+	require.Equal(t, "0x0", tx["yParity"], "the transaction is not signed")
+	require.Equal(t, "0x1234", tx["blockTimestamp"])
 }
 
 // newSimTestBase constructs a minimal EvmBlock suitable as a simulation base block.
