@@ -28,6 +28,7 @@ import (
 	"github.com/Fantom-foundation/lachesis-base/utils/cachescale"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
+	_ "github.com/ethereum/go-ethereum/eth/tracers/native" // as in sonicd
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -55,17 +56,19 @@ func acceptedDivergences() CompareOptions {
 			".result.current.forkId":          "Sonic derives forkId with its own formula, not geth's EIP-7910 CRC",
 			".result.current.blobSchedule":    "Sonic has no blobs; the schedule reports zero capacity",
 			".result.current.systemContracts": "Sonic reports Sonic system contracts, not Ethereum mainnet ones",
+			".result.current.activationTime":  "Sonic has no blob parameter forks, so it reports the time of the last upgrade instead of the last such fork",
 			".result.last":                    "Sonic reports the previous upgrade config where the spec expects null",
-
-			// Block header model. Each of these is a permanent property of
-			// Sonic's own blocks, not a value it could report differently
-			// without changing what a Sonic block is; the field must still be
-			// present so that a client can parse the block.
-			".result.extraData":       "Sonic packs the block time and duration into extraData, which the Ethereum block leaves free",
-			".result.size":            "the size follows from Sonic's own block encoding, extraData included",
-			".result.blobGasUsed":     "Sonic carries no blobs; the field is present and zero",
-			".result.withdrawalsRoot": "Sonic commits to the empty withdrawals root on every block",
-			".result.withdrawals":     "Sonic blocks carry no consensus layer withdrawals; the list is present and empty",
+		},
+		// Block header model. Each of these is a permanent property of Sonic's
+		// own blocks, not a value it could report differently without changing
+		// what a Sonic block is; the field must still be present so that a
+		// client can parse the block.
+		IgnoredBlockValues: map[string]string{
+			"extraData":       "Sonic packs the block time and duration into extraData, which the Ethereum block leaves free",
+			"size":            "the size follows from Sonic's own block encoding, extraData included",
+			"blobGasUsed":     "Sonic carries no blobs; the field is present and zero",
+			"withdrawalsRoot": "Sonic commits to the empty withdrawals root on every block",
+			"withdrawals":     "Sonic blocks carry no consensus layer withdrawals; the list is present and empty",
 		},
 		SpecExtensions: map[string]string{
 			".result.current.blockHeight": "Sonic activates an upgrade with a transaction, so the block carrying it identifies the fork; EIP-7910 describes time-activated forks and has no field for it",

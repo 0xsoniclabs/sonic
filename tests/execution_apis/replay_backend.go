@@ -44,6 +44,8 @@ type replayBackend struct {
 	evmStore *evmstore.Store
 }
 
+func (b *replayBackend) HistoryPruningCutoff() uint64 { return 0 }
+
 func (b *replayBackend) GetTransaction(_ context.Context, txHash common.Hash) (*types.Transaction, uint64, uint64, error) {
 	position := b.GetTxPosition(txHash)
 	if position == nil {

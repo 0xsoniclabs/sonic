@@ -242,5 +242,6 @@ func toEvmHeader(block *types.Block) *evmcore.EvmHeader {
 	header := evmcore.ConvertFromEthHeader(block.Header())
 	// ConvertFromEthHeader does not fill in the block's hash.
 	header.Hash = block.Hash()
+	header.GasLimit = block.GasLimit()
 	return header
 }

@@ -258,21 +258,19 @@ func UpgradesFromChainConfigAndHistory(cfg *params.ChainConfig, rawBlocks []*typ
 
 	upgrades := map[idx.Block]opera.Upgrades{0: base}
 
+	current := base
 	for _, block := range rawBlocks {
 		upgrade := base
-
-		upgraded := false
 		if cfg.PragueTime != nil && block.Time() >= *cfg.PragueTime {
 			upgrade.Allegro = true
-			upgraded = true
 		}
 		if cfg.OsakaTime != nil && block.Time() >= *cfg.OsakaTime {
 			upgrade.Brio = true
-			upgraded = true
 		}
 
-		if upgraded {
+		if upgrade != current {
 			upgrades[idx.Block(block.NumberU64())] = upgrade
+			current = upgrade
 		}
 	}
 

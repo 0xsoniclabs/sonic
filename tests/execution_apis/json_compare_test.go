@@ -182,6 +182,20 @@ func TestCompareJSON_AcceptedDivergencesWithoutByzantiumBlock(t *testing.T) {
 			actual:   `{"number":"0x1","parentHash":"0xaa"}`,
 			wantErr:  `missing key "gasUsed"`,
 		},
+		"differing blob gas of a block is accepted": {
+			expected: `{"number":"0x1","parentHash":"0xaa","blobGasUsed":"0x20000"}`,
+			actual:   `{"number":"0x1","parentHash":"0xaa","blobGasUsed":"0x0"}`,
+		},
+		"missing blob gas of a block fails": {
+			expected: `{"number":"0x1","parentHash":"0xaa","blobGasUsed":"0x20000"}`,
+			actual:   `{"number":"0x1","parentHash":"0xaa"}`,
+			wantErr:  `missing key "blobGasUsed"`,
+		},
+		"differing blob gas of a receipt fails": {
+			expected: `{"blockNumber":"0x1","blobGasUsed":"0x20000"}`,
+			actual:   `{"blockNumber":"0x1","blobGasUsed":"0x1"}`,
+			wantErr:  "at .result.blobGasUsed",
+		},
 		"missing beacon root outside a block fails": {
 			expected: `{"parentBeaconBlockRoot":"0xbb"}`,
 			actual:   `{}`,

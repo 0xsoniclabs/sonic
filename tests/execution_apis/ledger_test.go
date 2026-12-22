@@ -31,12 +31,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRecordedEVM_PostMergeBlocksReportTheRecordedPrevRandao checks that a
-// post-merge block runs under post-merge forks, and that PREVRANDAO reports the
-// recorded value, even if that is zero.
-func TestRecordedEVM_PostMergeBlocksReportTheRecordedPrevRandao(t *testing.T) {
-	// PREVRANDAO PUSH1 0 SSTORE; PUSH0 is only valid from Shanghai on.
-	code := []byte{0x44, 0x60, 0x00, 0x55, 0x5f}
+// TestRecordedEVM_PostMergeBlocksReportTheRecordedEnvironment checks that a
+// post-merge block runs under post-merge forks, and that PREVRANDAO, even if it is
+// zero, and GASLIMIT report the recorded values.
+func TestRecordedEVM_PostMergeBlocksReportTheRecordedEnvironment(t *testing.T) {
+	// PREVRANDAO PUSH1 0 SSTORE GASLIMIT PUSH1 1 SSTORE; PUSH0 is only valid from
+	// Shanghai on.
+	code := []byte{0x44, 0x60, 0x00, 0x55, 0x45, 0x60, 0x01, 0x55, 0x5f}
 	contract := common.Address{0x42}
 
 	key, err := crypto.GenerateKey()
@@ -84,6 +85,7 @@ func TestRecordedEVM_PostMergeBlocksReportTheRecordedPrevRandao(t *testing.T) {
 			require.Len(t, receipts, 1)
 			require.Equal(t, types.ReceiptStatusSuccessful, receipts[0].Status)
 			require.Equal(t, prevRandao, db.GetState(contract, common.Hash{}))
+			require.Equal(t, common.BigToHash(big.NewInt(1_000_000)), db.GetState(contract, common.Hash{31: 1}))
 		})
 	}
 }

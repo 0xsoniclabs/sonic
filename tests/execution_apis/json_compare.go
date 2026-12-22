@@ -46,6 +46,10 @@ type CompareOptions struct {
 	// missing key still fails.
 	IgnoredValues map[string]string
 
+	// IgnoredBlockValues is like IgnoredValues, but maps a key of a block or a
+	// header (e.g. "size"), wherever in the response the block is.
+	IgnoredBlockValues map[string]string
+
 	// SpecExtensions maps a JSON path (e.g. ".result.current.blockHeight") to
 	// the reason Sonic reports a field the specification does not describe. The
 	// comparison tolerates extra keys already; this table exists for the
@@ -143,6 +147,9 @@ func (c comparator) compareObjects(path string, expected, actual map[string]inte
 			errs = append(errs, fmt.Sprintf("at %s: missing key %q", pathOrRoot(path), key))
 			continue
 		}
+		if c.isIgnoredBlockValue(key, expected) {
+			continue
+		}
 		if c.isAcceptedPreByzantiumReceiptsRoot(key, expected) {
 			continue
 		}
@@ -159,6 +166,14 @@ func (c comparator) compareObjects(path string, expected, actual map[string]inte
 		return fmt.Errorf("%s", strings.Join(errs, "\n"))
 	}
 	return nil
+}
+
+// isIgnoredBlockValue reports whether a key is one of the IgnoredBlockValues of a
+// block. The same key of any other object, like the "blobGasUsed" of a receipt, is
+// still compared.
+func (c comparator) isIgnoredBlockValue(key string, expected map[string]interface{}) bool {
+	_, ignored := c.opts.IgnoredBlockValues[key]
+	return ignored && isBlockObject(expected)
 }
 
 // isAcceptedPreByzantiumRoot reports whether a "root" key missing from a
