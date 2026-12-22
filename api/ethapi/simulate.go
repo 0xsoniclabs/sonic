@@ -121,11 +121,13 @@ type simBlock struct {
 // UnmarshalJSON rejects unknown names of block and state overrides, which would
 // otherwise be ignored and yield a result for a different block or state.
 func (b *simBlock) UnmarshalJSON(input []byte) error {
-	var raw struct {
+	// The type is named to keep the errors of encoding/json readable.
+	type rawSimBlock struct {
 		BlockOverrides json.RawMessage   `json:"blockOverrides"`
 		StateOverrides json.RawMessage   `json:"stateOverrides"`
 		Calls          []TransactionArgs `json:"calls"`
 	}
+	var raw rawSimBlock
 	if err := json.Unmarshal(input, &raw); err != nil {
 		return err
 	}

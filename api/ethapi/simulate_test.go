@@ -540,6 +540,13 @@ func TestSimBlock_UnmarshalJSON_RejectsUnknownOverrideNames(t *testing.T) {
 	}
 }
 
+func TestSimBlock_UnmarshalJSON_IgnoresUnknownNamesOutsideOverrides(t *testing.T) {
+	var block simBlock
+	require.NoError(t, json.Unmarshal([]byte(`{"calls":[{"nonce":"0x1","unknown":1}],"unknown":2}`), &block))
+	require.Len(t, block.Calls, 1)
+	require.Equal(t, hexutil.Uint64(1), *block.Calls[0].Nonce)
+}
+
 func TestSimBlock_UnmarshalJSON_AcceptsSupportedFields(t *testing.T) {
 	var block simBlock
 	require.NoError(t, json.Unmarshal([]byte(`{
