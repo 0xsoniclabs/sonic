@@ -1622,6 +1622,7 @@ func RPCMarshalBlock(block *evmcore.EvmBlock, receipts types.Receipts, inclTx bo
 type RPCTransaction struct {
 	BlockHash           *common.Hash                 `json:"blockHash"`
 	BlockNumber         *hexutil.Big                 `json:"blockNumber"`
+	BlockTimestamp      *hexutil.Uint64              `json:"blockTimestamp"`
 	From                common.Address               `json:"from"`
 	Gas                 hexutil.Uint64               `json:"gas"`
 	GasPrice            *hexutil.Big                 `json:"gasPrice"`
@@ -1639,6 +1640,7 @@ type RPCTransaction struct {
 	V                   *hexutil.Big                 `json:"v"`
 	R                   *hexutil.Big                 `json:"r"`
 	S                   *hexutil.Big                 `json:"s"`
+	YParity             *hexutil.Uint64              `json:"yParity,omitempty"`
 	MaxFeePerBlobGas    *hexutil.Big                 `json:"maxFeePerBlobGas"`
 	BlobVersionedHashes []common.Hash                `json:"blobVersionedHashes"`
 	AuthorizationList   []types.SetCodeAuthorization `json:"authorizationList,omitempty"`
@@ -1646,7 +1648,7 @@ type RPCTransaction struct {
 
 // newRPCTransaction returns a transaction that will serialize to the RPC
 // representation, with the given location metadata set (if available).
-func newRPCTransaction(tx *types.Transaction, blockHash common.Hash, blockNumber uint64, index uint64, baseFee *big.Int, chainId *big.Int) *RPCTransaction {
+func newRPCTransaction(tx *types.Transaction, blockHash common.Hash, blockNumber uint64, blockTime uint64, index uint64, baseFee *big.Int, chainId *big.Int) *RPCTransaction {
 	// Determine the signer. For replay-protected transactions, use the most permissive
 	// signer, because we assume that signers are backwards-compatible with old
 	// transactions. For non-protected transactions, the homestead signer signer is used
@@ -1686,7 +1688,13 @@ func newRPCTransaction(tx *types.Transaction, blockHash common.Hash, blockNumber
 	if blockHash != (common.Hash{}) {
 		result.BlockHash = &blockHash
 		result.BlockNumber = (*hexutil.Big)(new(big.Int).SetUint64(blockNumber))
+		result.BlockTimestamp = (*hexutil.Uint64)(&blockTime)
 		result.TransactionIndex = (*hexutil.Uint64)(&index)
+	}
+
+	if tx.Type() != types.LegacyTxType {
+		yParity := hexutil.Uint64(v.Uint64())
+		result.YParity = &yParity
 	}
 
 	copyAccessList := func(tx *types.Transaction, result *RPCTransaction) {
@@ -1746,7 +1754,7 @@ func NewRPCPendingTransaction(tx *types.Transaction, baseFee *big.Int, chainId *
 
 // newRPCPendingTransaction returns a pending transaction that will serialize to the RPC representation
 func newRPCPendingTransaction(tx *types.Transaction, baseFee *big.Int, chainId *big.Int) *RPCTransaction {
-	return newRPCTransaction(tx, common.Hash{}, 0, 0, baseFee, chainId)
+	return newRPCTransaction(tx, common.Hash{}, 0, 0, 0, baseFee, chainId)
 }
 
 // newRPCTransactionFromBlockIndex returns a transaction that will serialize to the RPC representation.
@@ -1755,7 +1763,7 @@ func newRPCTransactionFromBlockIndex(b *evmcore.EvmBlock, index uint64, chainId 
 	if index >= uint64(len(txs)) {
 		return nil
 	}
-	return newRPCTransaction(txs[index], b.Hash, b.NumberU64(), index, b.BaseFee, chainId)
+	return newRPCTransaction(txs[index], b.Hash, b.NumberU64(), uint64(b.Time.Unix()), index, b.BaseFee, chainId)
 }
 
 // newRPCRawTransactionFromBlockIndex returns the bytes of a transaction given a block and a transaction index.
@@ -2071,7 +2079,7 @@ func (s *PublicTransactionPoolAPI) GetTransactionByHash(ctx context.Context, has
 		if header == nil || err != nil {
 			return nil, err
 		}
-		return newRPCTransaction(tx, header.Hash, blockNumber, index, header.BaseFee, s.b.ChainID()), nil
+		return newRPCTransaction(tx, header.Hash, blockNumber, uint64(header.Time.Unix()), index, header.BaseFee, s.b.ChainID()), nil
 	}
 	// No finalized transaction, try to retrieve it from the pool
 	if tx := s.b.GetPoolTransaction(hash); tx != nil {

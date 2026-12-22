@@ -1022,7 +1022,7 @@ func TestTransactionJSONSerialization(t *testing.T) {
 			index := uint64(0)
 			baseFee := big.NewInt(1234)
 
-			rpcTx := newRPCTransaction(signed, blockHash, blockNumber, index, baseFee, chainId)
+			rpcTx := newRPCTransaction(signed, blockHash, blockNumber, 0, index, baseFee, chainId)
 			require.Equal(t, signed.Hash(), rpcTransactionToTransaction(t, rpcTx).Hash())
 
 			encoded, err := json.Marshal(rpcTx)
@@ -1039,6 +1039,76 @@ func TestTransactionJSONSerialization(t *testing.T) {
 
 		})
 	}
+}
+
+func TestRPCTransaction_ReportsYParityOfTypedTransactionsOnly(t *testing.T) {
+	chainId := big.NewInt(1)
+	for parity := range uint64(2) {
+		// R and S stay unset, as in the unsigned transactions of eth_simulateV1.
+		tests := map[string]types.TxData{
+			"accessList": &types.AccessListTx{ChainID: chainId, V: new(big.Int).SetUint64(parity)},
+			"dynamicFee": &types.DynamicFeeTx{ChainID: chainId, V: new(big.Int).SetUint64(parity)},
+			"blob":       &types.BlobTx{ChainID: uint256.NewInt(1), V: uint256.NewInt(parity)},
+			"setCode":    &types.SetCodeTx{ChainID: uint256.NewInt(1), V: uint256.NewInt(parity)},
+		}
+		for name, tx := range tests {
+			t.Run(fmt.Sprintf("%s/%d", name, parity), func(t *testing.T) {
+				fields := toJSONObject(t, newRPCPendingTransaction(types.NewTx(tx), nil, chainId))
+				require.Equal(t, hexutil.EncodeUint64(parity), fields["yParity"])
+			})
+		}
+	}
+
+	legacy := types.NewTx(&types.LegacyTx{V: big.NewInt(27)})
+	require.NotContains(t, toJSONObject(t, newRPCPendingTransaction(legacy, nil, chainId)), "yParity")
+}
+
+func TestRPCTransaction_ReportsTheTimestampOfItsBlock(t *testing.T) {
+	const blockNumber = 12
+	tx := types.NewTx(&types.LegacyTx{Nonce: 1})
+	pooled := types.NewTx(&types.LegacyTx{Nonce: 2})
+	header := &evmcore.EvmHeader{
+		Number:  big.NewInt(blockNumber),
+		Hash:    common.Hash{1},
+		Time:    inter.FromUnix(0x1234) + 5, // the time has nanosecond resolution
+		BaseFee: big.NewInt(1),
+	}
+
+	backend := NewMockBackend(gomock.NewController(t))
+	backend.EXPECT().ChainID().Return(big.NewInt(1)).AnyTimes()
+	backend.EXPECT().MinGasPrice().Return(big.NewInt(1)).AnyTimes()
+	backend.EXPECT().GetTransaction(gomock.Any(), tx.Hash()).Return(tx, uint64(blockNumber), uint64(0), nil)
+	backend.EXPECT().HeaderByNumber(gomock.Any(), rpc.BlockNumber(blockNumber)).Return(header, nil)
+	backend.EXPECT().GetTransaction(gomock.Any(), pooled.Hash()).Return(nil, uint64(0), uint64(0), nil)
+	backend.EXPECT().GetPoolTransaction(pooled.Hash()).Return(pooled)
+	api := NewPublicTransactionPoolAPI(backend, nil)
+
+	byHash, err := api.GetTransactionByHash(t.Context(), tx.Hash())
+	require.NoError(t, err)
+	block := &evmcore.EvmBlock{EvmHeader: *header, Transactions: types.Transactions{tx}}
+	fromBlock := newRPCTransactionFromBlockIndex(block, 0, big.NewInt(1))
+
+	for _, mined := range []*RPCTransaction{byHash, fromBlock} {
+		fields := toJSONObject(t, mined)
+		require.Equal(t, "0x1234", fields["blockTimestamp"])
+		require.Equal(t, "0xc", fields["blockNumber"])
+		require.Equal(t, "0x0", fields["transactionIndex"])
+	}
+
+	pending, err := api.GetTransactionByHash(t.Context(), pooled.Hash())
+	require.NoError(t, err)
+	fields := toJSONObject(t, pending)
+	require.Contains(t, fields, "blockTimestamp")
+	require.Nil(t, fields["blockTimestamp"])
+}
+
+func toJSONObject(t *testing.T, value any) map[string]any {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	var object map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &object))
+	return object
 }
 
 func TestNewRPCTransaction_AllTxSignatureAndHashCanBeVerified(t *testing.T) {
@@ -1093,7 +1163,7 @@ func TestNewRPCTransaction_AllTxSignatureAndHashCanBeVerified(t *testing.T) {
 			require.NoError(t, err)
 			signed := signTransaction(t, chainId, tx, key)
 
-			rpcTx := newRPCTransaction(signed, common.Hash{}, 0, 0, big.NewInt(0), chainId)
+			rpcTx := newRPCTransaction(signed, common.Hash{}, 0, 0, 0, big.NewInt(0), chainId)
 			require.Equal(t, signed.Hash(), rpcTx.Hash)
 			require.Equal(t, chainId.Int64(), rpcTx.ChainID.ToInt().Int64())
 
@@ -1128,7 +1198,7 @@ func TestNewRPCTransaction_LegacyTxSignedWithHomesteadCanBeReproducedAndVerified
 	require.Equal(t, int64(0), signed.ChainId().Int64())
 
 	// convert to RPCTransaction
-	rpcTx := newRPCTransaction(signed, common.Hash{}, 0, 0, big.NewInt(0), signed.ChainId())
+	rpcTx := newRPCTransaction(signed, common.Hash{}, 0, 0, 0, big.NewInt(0), signed.ChainId())
 	require.Equal(t, signed.Hash(), rpcTx.Hash)
 	require.Equal(t, int64(0), rpcTx.ChainID.ToInt().Int64())
 
