@@ -497,6 +497,74 @@ func newSimulateV1HelperWith(t *testing.T, setup simulateV1Setup) *simulateV1Hel
 	}
 }
 
+func TestSimulateV1_NumberAndTimeOverrides_SetTheSimulatedBlock(t *testing.T) {
+	f := newSimulateV1Helper(t)
+	f.mockState.EXPECT().GetStateHash().Return(common.Hash{}).AnyTimes()
+	f.mockState.EXPECT().Release()
+
+	// The names are part of the API, so the request is decoded from JSON.
+	var opts simOpts
+	require.NoError(t, json.Unmarshal([]byte(
+		`{"blockStateCalls":[{"blockOverrides":{"number":"0xc","time":"0xffff"}}]}`), &opts))
+
+	results, err := f.api.SimulateV1(t.Context(), opts, &f.blkNr)
+	require.NoError(t, err)
+	require.Len(t, results, 2, "the skipped block 11 must be filled in")
+
+	encoded, err := json.Marshal(results[1])
+	require.NoError(t, err)
+	var block struct{ Number, Timestamp hexutil.Uint64 }
+	require.NoError(t, json.Unmarshal(encoded, &block))
+	require.Equal(t, hexutil.Uint64(12), block.Number)
+	require.Equal(t, hexutil.Uint64(0xffff), block.Timestamp)
+}
+
+func TestSimBlock_UnmarshalJSON_RejectsUnknownOverrideNames(t *testing.T) {
+	tests := map[string]struct{ block, unknown string }{
+		"former name of number": {`{"blockOverrides":{"blockNumber":"0xc"}}`, "blockNumber"},
+		"former name of time":   {`{"blockOverrides":{"timestamp":"0xc"}}`, "timestamp"},
+		"unsupported block override": {
+			`{"blockOverrides":{"number":"0xc","blobBaseFee":"0x1"}}`, "blobBaseFee",
+		},
+		"unsupported state override": {
+			`{"stateOverrides":{"0x0000000000000000000000000000000000000001":{"movePrecompileToAddress":"0x0000000000000000000000000000000000000002"}}}`,
+			"movePrecompileToAddress",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var block simBlock
+			err := json.Unmarshal([]byte(test.block), &block)
+			require.ErrorContains(t, err, fmt.Sprintf("unknown field %q", test.unknown))
+		})
+	}
+}
+
+func TestSimBlock_UnmarshalJSON_AcceptsSupportedFields(t *testing.T) {
+	var block simBlock
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"blockOverrides": {
+			"number": "0xc", "time": "0xd", "gasLimit": "0xe",
+			"feeRecipient": "0x0000000000000000000000000000000000000001",
+			"prevRandao": "0x0000000000000000000000000000000000000000000000000000000000000001",
+			"baseFeePerGas": "0xf", "withdrawals": []
+		},
+		"stateOverrides": {"0x0000000000000000000000000000000000000002": {
+			"nonce": "0x1", "code": "0x00", "balance": "0x2", "state": {}, "stateDiff": {}
+		}},
+		"calls": [{"to": "0x0000000000000000000000000000000000000003"}]
+	}`), &block))
+	require.Equal(t, big.NewInt(12), block.BlockOverrides.Number.ToInt())
+	require.Equal(t, hexutil.Uint64(1), *(*block.StateOverrides)[common.Address{19: 2}].Nonce)
+	require.Equal(t, common.Address{19: 3}, *block.Calls[0].To)
+
+	for _, empty := range []string{`{}`, `{"blockOverrides":null,"stateOverrides":null}`} {
+		var block simBlock
+		require.NoError(t, json.Unmarshal([]byte(empty), &block))
+		require.Equal(t, simBlock{}, block)
+	}
+}
+
 func TestMakeEvmHeader_NilOverride_ReturnsCopyOfTemplate(t *testing.T) {
 	var override *simBlockOverrides
 	template := &evmcore.EvmHeader{

@@ -20,6 +20,7 @@ package ethapi
 // internal/ethapi/simulate.go to work with sonic's Backend interface and types.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,8 +74,8 @@ const (
 // simBlockOverrides contains block header fields that can be overridden per
 // simulated block.
 type simBlockOverrides struct {
-	Number        *hexutil.Big       `json:"blockNumber"`
-	Time          *hexutil.Uint64    `json:"timestamp"`
+	Number        *hexutil.Big       `json:"number"`
+	Time          *hexutil.Uint64    `json:"time"`
 	GasLimit      *hexutil.Uint64    `json:"gasLimit"`
 	FeeRecipient  *common.Address    `json:"feeRecipient"`
 	PrevRandao    *common.Hash       `json:"prevRandao"`
@@ -115,6 +116,39 @@ type simBlock struct {
 	BlockOverrides *simBlockOverrides `json:"blockOverrides"`
 	StateOverrides *StateOverride     `json:"stateOverrides"`
 	Calls          []TransactionArgs  `json:"calls"`
+}
+
+// UnmarshalJSON rejects unknown names of block and state overrides, which would
+// otherwise be ignored and yield a result for a different block or state.
+func (b *simBlock) UnmarshalJSON(input []byte) error {
+	var raw struct {
+		BlockOverrides json.RawMessage   `json:"blockOverrides"`
+		StateOverrides json.RawMessage   `json:"stateOverrides"`
+		Calls          []TransactionArgs `json:"calls"`
+	}
+	if err := json.Unmarshal(input, &raw); err != nil {
+		return err
+	}
+	res := simBlock{Calls: raw.Calls}
+	if err := unmarshalKnownFields(raw.BlockOverrides, &res.BlockOverrides); err != nil {
+		return fmt.Errorf("invalid blockOverrides: %w", err)
+	}
+	if err := unmarshalKnownFields(raw.StateOverrides, &res.StateOverrides); err != nil {
+		return fmt.Errorf("invalid stateOverrides: %w", err)
+	}
+	*b = res
+	return nil
+}
+
+// unmarshalKnownFields decodes the input, if there is any, and fails for fields
+// that the target does not define.
+func unmarshalKnownFields(input json.RawMessage, target any) error {
+	if len(input) == 0 {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
 }
 
 // callError is the error returned by a single simulated call.
