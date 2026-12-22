@@ -17,7 +17,7 @@
 package execution_apis
 
 import (
-	"path"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -41,9 +41,8 @@ import (
 //     removed, so a fix is never masked by a stale entry.
 //
 // An entry matches a method ("eth_getProof") or one vector of a method
-// ("eth_getLogs/filter-error-future-block-range.io"). A vector key may use
-// path.Match patterns ("eth_getTransactionByBlockHashAndIndex/*.io"); prefer
-// exact keys for known failures, so that each fixed vector is reported.
+// ("eth_getLogs/filter-error-future-block-range.io"). Known
+// failures are listed per vector, so that each fixed vector is reported.
 //
 // Updating the execution-apis version: run the suite, then
 //   - add a knownFailure for every new failure that is a Sonic bug (with an
@@ -89,33 +88,33 @@ var exceptions = map[string]exception{
 	},
 
 	// --- Not supported by the test setup yet ---
-	"eth_sendRawTransaction": {kind: skipped, reason: "needs a live transaction pool in the fake backend"},
+	"eth_sendRawTransaction": {kind: skipped, reason: "needs a live transaction pool in the replay backend"},
 	"eth_simulateV1":         {kind: skipped, reason: "most vectors fail, to be triaged; a common difference is baseFeePerGas"},
 
 	// --- Known Sonic bugs, tracked ---
 	"eth_call/call-callenv.io": {
 		kind: knownFailure, reason: "BASEFEE is the block's in a call without a gas price, instead of zero",
 		tracking: "TODO: open issue",
-		diff:     difference{result: "0x0000000000000000000000000000000000000000000000000000000000000036000000000000000000000000000000000000000000000000000c72dd9d5e883e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001a21397000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
+		diff:     difference{response: `{"result":"0x0000000000000000000000000000000000000000000000000000000000000036000000000000000000000000000000000000000000000000000c72dd9d5e883e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001a21397000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}`},
 	},
-	"eth_getTransactionByHash/get-access-list.io":   missingKeys(".result.blockTimestamp", ".result.yParity"),
-	"eth_getTransactionByHash/get-blob-tx.io":       missingKeys(".result.blockTimestamp", ".result.yParity"),
-	"eth_getTransactionByHash/get-dynamic-fee.io":   missingKeys(".result.blockTimestamp", ".result.yParity"),
-	"eth_getTransactionByHash/get-legacy-create.io": missingKeys(".result.blockTimestamp"),
-	"eth_getTransactionByHash/get-legacy-input.io":  missingKeys(".result.blockTimestamp"),
-	"eth_getTransactionByHash/get-legacy-tx.io":     missingKeys(".result.blockTimestamp"),
-	"eth_getTransactionByHash/get-setcode-tx.io":    missingKeys(".result.blockTimestamp", ".result.yParity"),
-	"eth_getTransactionByBlockHashAndIndex/*.io":    missingKeys(".result.blockTimestamp"),
-	"eth_getTransactionByBlockNumberAndIndex/*.io":  missingKeys(".result.blockTimestamp"),
-	"eth_getBlockByHash/get-block-by-hash.io":       missingKeys(".result.transactions.*.blockTimestamp"),
-	"eth_getBlockByNumber/get-latest.io":            missingKeys(".result.transactions.*.blockTimestamp"),
-	"eth_getBlockByNumber/get-safe.io":              missingKeys(".result.transactions.*.blockTimestamp"),
-	"eth_getBlockByNumber/get-finalized.io":         missingKeys(".result.transactions.*.blockTimestamp"),
-	"eth_getTransactionReceipt/get-blob-tx.io":      missingKeys(".result.blobGasPrice", ".result.blobGasUsed"),
+	"eth_getTransactionByHash/get-access-list.io":            missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByHash/get-blob-tx.io":                missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByHash/get-dynamic-fee.io":            missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByHash/get-legacy-create.io":          missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByHash/get-legacy-input.io":           missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByHash/get-legacy-tx.io":              missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByHash/get-setcode-tx.io":             missingKeys(".result.blockTimestamp", ".result.yParity"),
+	"eth_getTransactionByBlockHashAndIndex/get-block-n.io":   missingKeys(".result.blockTimestamp"),
+	"eth_getTransactionByBlockNumberAndIndex/get-block-n.io": missingKeys(".result.blockTimestamp"),
+	"eth_getBlockByHash/get-block-by-hash.io":                missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getBlockByNumber/get-latest.io":                     missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getBlockByNumber/get-safe.io":                       missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getBlockByNumber/get-finalized.io":                  missingKeys(".result.transactions.*.blockTimestamp"),
+	"eth_getTransactionReceipt/get-blob-tx.io":               missingKeys(".result.blobGasPrice", ".result.blobGasUsed"),
 	"eth_createAccessList/create-al-abi-revert.io": {
 		kind: knownFailure, reason: "a call from the zero address without funds fails instead of reverting",
 		tracking: "TODO: open issue",
-		diff:     difference{err: "failed to apply transaction from sender 0x0000000000000000000000000000000000000000 and nonce 0: insufficient funds for gas * price + value: address 0x0000000000000000000000000000000000000000 have 103418778 want 2739906300000"},
+		diff:     difference{response: `{"error":{"code":-32000,"message":"failed to apply transaction from sender 0x0000000000000000000000000000000000000000 and nonce 0: insufficient funds for gas * price + value: address 0x0000000000000000000000000000000000000000 have 103418778 want 2739906300000"}}`},
 	},
 }
 
@@ -129,59 +128,18 @@ func missingKeys(paths ...string) exception {
 	}
 }
 
-// methodException returns the exception that applies to a whole method.
-func methodException(method string) (exception, bool) {
-	e, ok := exceptions[method]
-	return e, ok
-}
-
-// vectorException returns the exception that applies to one vector of a
-// method, matching exact keys first and patterns after.
-func vectorException(method, vector string) (exception, bool) {
-	key := method + "/" + vector
-	if e, ok := exceptions[key]; ok {
-		return e, true
-	}
-	for pattern, e := range exceptions {
-		if !strings.HasPrefix(pattern, method+"/") {
-			continue
-		}
-		if ok, _ := path.Match(pattern, key); ok {
-			return e, true
-		}
-	}
-	return exception{}, false
-}
-
 // unusedExceptions returns the keys of the exceptions that apply to none of the
 // given vectors, in order. Such an entry is misspelled, or the vector it was
 // added for was renamed or removed.
 func unusedExceptions(vectors map[string][]TestVector) []string {
-	var unused []string
-	for key := range exceptions {
-		if !isUsedException(key, vectors) {
-			unused = append(unused, key)
+	unused := maps.Clone(exceptions)
+	for method, testVectors := range vectors {
+		delete(unused, method)
+		for _, vector := range testVectors {
+			delete(unused, method+"/"+vector.Name())
 		}
 	}
-	slices.Sort(unused)
-	return unused
-}
-
-func isUsedException(key string, vectors map[string][]TestVector) bool {
-	method, pattern, isVectorKey := strings.Cut(key, "/")
-	if !isVectorKey {
-		return len(vectors[method]) > 0
-	}
-	for _, vector := range vectors[method] {
-		name := vector.Name()
-		if name == pattern {
-			return true
-		}
-		if ok, _ := path.Match(pattern, name); ok {
-			return true
-		}
-	}
-	return false
+	return slices.Sorted(maps.Keys(unused))
 }
 
 func (e exception) describe() string {

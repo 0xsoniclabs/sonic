@@ -18,10 +18,8 @@ package execution_apis
 
 import (
 	"fmt"
-	"math/big"
 	"testing"
 
-	"github.com/0xsoniclabs/sonic/api/rpctest"
 	"github.com/0xsoniclabs/sonic/gossip"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -36,10 +34,12 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
-// BuildBackendFromReplay executes a recorded chain and returns an RPC backend
-// serving the result. rawBlocks are the blocks after the genesis block, in order.
+// newReplayBackend executes a recorded chain and returns an RPC backend serving the
+// result. rawBlocks are the blocks after the genesis block, in order. Every block
+// has to use the recorded amount of gas and produce the recorded receipts.
 //
 // The blocks are run by Sonic's ledger and transaction processing, but in the
 // environment recorded in their headers rather than in one derived from Sonic's
@@ -47,101 +47,53 @@ import (
 // transactions, the receipts and the log index to the evmstore.Store the live node
 // uses, so that the RPC layer reads what Sonic wrote; see replayBackend. The block
 // history consists of the recorded blocks.
-func BuildBackendFromReplay(
-	t *testing.T,
-	genesis *core.Genesis,
-	rawBlocks []*types.Block,
-) (*replayBackend, error) {
-	chainConfig := genesis.Config
-	// The Sonic rules do not express the replayed chain's fork schedule (the chain
-	// config does), but the RPC layer still consults them, so they have to follow
-	// the chain's upgrade history.
-	upgrades, err := rpctest.UpgradesFromChainConfigAndHistory(chainConfig, rawBlocks)
-	if err != nil {
-		return nil, fmt.Errorf("failed to derive network rules from chain config: %w", err)
-	}
-	store, err := replayChain(t, genesis, rawBlocks)
-	if err != nil {
-		return nil, err
-	}
-	headState, err := store.GetLiveStateDb(hash.Hash(store.GetLatestBlock().StateRoot))
-	if err != nil {
-		return nil, fmt.Errorf("failed to open the head state: %w", err)
-	}
-
-	// Historic-state requests are served from the archive the replay committed.
-	// Its roots are Sonic's: the recorded ones are over a different state encoding.
-	stateAt := func(number uint64) (state.StateDB, error) {
-		block := store.GetBlock(idx.Block(number))
-		if block == nil {
-			return nil, fmt.Errorf("block %d was not replayed", number)
-		}
-		return store.GetBlockStateDb(new(big.Int).SetUint64(number), block.StateRoot)
-	}
-
-	history := []rpctest.Block{rpctest.ConvertBlock(genesis.ToBlock())}
-	for _, block := range rawBlocks {
-		history = append(history, rpctest.ConvertBlock(block))
-	}
-	builder := rpctest.NewBackendBuilder(t).
-		WithChainID(chainConfig.ChainID.Uint64()).
-		WithEvmChainConfig(chainConfig).
-		WithStateDB(headState).
-		WithStateProvider(stateAt).
-		// Messages have to be re-executed with the VM semantics the blocks were
-		// replayed with. Otherwise, Sonic's excess-gas charge would make a traced or
-		// estimated call report more gas than the recorded receipts do.
-		WithEthereumVmSemantics().
-		WithBlockHistory(history)
-	for height, effective := range upgrades {
-		builder = builder.WithUpgrade(height, effective)
-	}
-	return &replayBackend{Backend: builder.Build(), evmStore: store.Store}, nil
-}
-
-// replayChain executes the recorded blocks on top of the genesis allocation and
-// returns the store holding the result, which is closed when the test ends. Every
-// block has to use the recorded amount of gas and produce the recorded receipts.
 //
 // Block rewards, withdrawals and the system calls other than the one of EIP-2935
 // are not applied, so the state may differ from the recorded chain's in their
 // effects.
-func replayChain(
-	t *testing.T,
-	genesis *core.Genesis,
-	rawBlocks []*types.Block,
-) (*recordedChainStore, error) {
+func newReplayBackend(t *testing.T, genesis *core.Genesis, rawBlocks []*types.Block) *replayBackend {
 	evmStore := evmstore.NewStore(memorydb.New(), gossip.MemTestStoreConfig(t.TempDir()).EVM, nil)
-	if err := evmStore.Open(); err != nil {
-		return nil, fmt.Errorf("failed to open EVM store: %w", err)
-	}
-	t.Cleanup(func() {
-		if err := evmStore.Close(); err != nil {
-			t.Errorf("failed to close EVM store: %v", err)
-		}
-	})
+	require.NoError(t, evmStore.Open())
+	t.Cleanup(func() { require.NoError(t, evmStore.Close()) })
 
-	db, err := openLiveState(evmStore)
-	if err != nil {
-		return nil, err
-	}
-	if err := applyGenesisAlloc(db, genesis.Alloc); err != nil {
-		return nil, err
-	}
-
+	db := newGenesisState(t, evmStore, genesis.Alloc)
 	store := newRecordedChainStore(evmStore, genesis.ToBlock(), rawBlocks, db.GetStateHash())
 	ledger := gossip.NewLedger(
 		store,
-		newRecordedEVM(genesis.Config, rawBlocks),
+		&recordedEVM{chainConfig: genesis.Config, blocks: store.recorded},
 		nil,  // no block feed
 		true, // index transactions
 	)
 	for _, block := range rawBlocks {
-		if err := replayBlock(ledger, genesis.Config, block); err != nil {
-			return nil, fmt.Errorf("failed to replay block %d: %w", block.NumberU64(), err)
+		require.NoError(t, replayBlock(ledger, genesis.Config, block), "failed to replay block %d", block.NumberU64())
+	}
+	return &replayBackend{
+		store:       store,
+		chainConfig: genesis.Config,
+		upgrades:    upgradeHeights(genesis.Config, rawBlocks),
+	}
+}
+
+// upgradeHeights returns the Sonic upgrades matching the forks of a recorded
+// chain, in ascending order of their activation heights. The RPC layer derives
+// the network rules of a block from them.
+func upgradeHeights(config *params.ChainConfig, rawBlocks []*types.Block) []opera.UpgradeHeight {
+	current := opera.Upgrades{
+		Berlin: config.BerlinBlock != nil,
+		London: config.LondonBlock != nil,
+		Sonic:  config.CancunTime != nil,
+	}
+	heights := []opera.UpgradeHeight{opera.MakeUpgradeHeight(current, 0)}
+	for _, block := range rawBlocks {
+		next := current
+		next.Allegro = config.IsPrague(block.Number(), block.Time())
+		next.Brio = config.IsOsaka(block.Number(), block.Time())
+		if next != current {
+			heights = append(heights, opera.MakeUpgradeHeight(next, idx.Block(block.NumberU64())))
+			current = next
 		}
 	}
-	return store, nil
+	return heights
 }
 
 // replayBlock executes a recorded block on top of the ledger's head, checks the
@@ -183,7 +135,6 @@ func replayBlock(
 
 	// Sonic's header differs from the recorded one, and so does its hash.
 	for _, receipt := range candidate.Receipts {
-		receipt.BlockHash = block.Hash()
 		for _, log := range receipt.Logs {
 			log.BlockHash = block.Hash()
 		}
@@ -215,33 +166,21 @@ func checkCandidate(
 	return nil
 }
 
-// openLiveState returns the writable state of a store that holds no blocks yet.
-func openLiveState(store *evmstore.Store) (state.StateDB, error) {
+// newGenesisState writes the genesis accounts to a store that holds no blocks yet, as
+// block 0, and returns its writable state.
+func newGenesisState(t *testing.T, store *evmstore.Store, accounts types.GenesisAlloc) state.StateDB {
 	current, err := store.GetCurrentStateDb()
-	if err != nil {
-		return nil, fmt.Errorf("failed to open the empty state: %w", err)
-	}
+	require.NoError(t, err)
 	root := current.GetStateHash()
 	current.Release()
-
 	db, err := store.GetLiveStateDb(hash.Hash(root))
-	if err != nil {
-		return nil, fmt.Errorf("failed to open the live state: %w", err)
-	}
-	return db, nil
-}
+	require.NoError(t, err)
 
-// applyGenesisAlloc writes the genesis accounts to the state, as block 0.
-func applyGenesisAlloc(db state.StateDB, accounts types.GenesisAlloc) error {
 	db.BeginBlock(0)
 	db.SetTxContext(common.Hash{}, 0, 0)
 	for addr, account := range accounts {
 		if account.Balance != nil {
-			balance, overflow := uint256.FromBig(account.Balance)
-			if overflow {
-				return fmt.Errorf("balance of account %s exceeds 256 bits", addr)
-			}
-			db.AddBalance(addr, balance, tracing.BalanceIncreaseGenesisBalance)
+			db.AddBalance(addr, uint256.MustFromBig(account.Balance), tracing.BalanceIncreaseGenesisBalance)
 		}
 		if account.Nonce != 0 {
 			db.SetNonce(addr, account.Nonce, tracing.NonceChangeGenesis)
@@ -254,8 +193,6 @@ func applyGenesisAlloc(db state.StateDB, accounts types.GenesisAlloc) error {
 		}
 	}
 	db.EndTransaction()
-	if err := evmstore.EndBlockAndCommit(db, 0); err != nil {
-		return fmt.Errorf("failed to commit the genesis allocation: %w", err)
-	}
-	return nil
+	require.NoError(t, evmstore.EndBlockAndCommit(db, 0))
+	return db
 }

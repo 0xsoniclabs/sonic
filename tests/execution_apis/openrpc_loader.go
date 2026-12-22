@@ -18,10 +18,9 @@ package execution_apis
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
@@ -39,10 +38,6 @@ type ResultSchemas map[string]*jsonschema.Schema
 // compiled here: the requests of this suite are the recorded ones, so
 // validating them would test the vectors rather than Sonic.
 func LoadResultSchemas(path string) (ResultSchemas, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading the OpenRPC document: %w", err)
-	}
 	var doc struct {
 		Methods []struct {
 			Name   string `json:"name"`
@@ -51,11 +46,8 @@ func LoadResultSchemas(path string) (ResultSchemas, error) {
 			} `json:"result"`
 		} `json:"methods"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("parsing the OpenRPC document: %w", err)
-	}
-	if len(doc.Methods) == 0 {
-		return nil, fmt.Errorf("the OpenRPC document %s defines no methods", path)
+	if err := common.LoadJSON(path, &doc); err != nil {
+		return nil, fmt.Errorf("loading the OpenRPC document: %w", err)
 	}
 
 	schemas := make(ResultSchemas)
@@ -80,30 +72,21 @@ func LoadResultSchemas(path string) (ResultSchemas, error) {
 	return schemas, nil
 }
 
-// Validate reports whether the given JSON-RPC result is valid according to the
+// Validate reports whether the given decoded JSON-RPC result is valid according to the
 // schema the specification defines for the method's result.
 //
 // A method the document does not describe, or describes without a result
 // schema, cannot be validated; that is reported as an error so that a vector is
 // never silently left unchecked.
-func (s ResultSchemas) Validate(method string, result json.RawMessage) error {
+func (s ResultSchemas) Validate(method string, result any) error {
 	schema, found := s[method]
 	if !found {
 		return fmt.Errorf("the OpenRPC document defines no result schema for %s", method)
 	}
-	var value interface{}
-	if err := json.Unmarshal(result, &value); err != nil {
-		return fmt.Errorf("parsing the result of %s: %w", method, err)
-	}
-	if err := schema.Validate(value); err != nil {
-		// The default rendering of a validation error names one violation. The
-		// verbose one lists them all, which matters here: a response can break
-		// the specification in several places at once.
-		var validation *jsonschema.ValidationError
-		if errors.As(err, &validation) {
-			return fmt.Errorf("the result does not match the specification:\n%#v", validation)
-		}
-		return fmt.Errorf("the result does not match the specification: %w", err)
+	if err := schema.Validate(result); err != nil {
+		// %#v lists all violations rather than the first one only: a response can
+		// break the specification in several places at once.
+		return fmt.Errorf("the result does not match the specification:\n%#v", err)
 	}
 	return nil
 }

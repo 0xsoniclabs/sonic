@@ -17,7 +17,12 @@
 package execution_apis
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,10 +31,14 @@ import (
 	"github.com/0xsoniclabs/sonic/gossip"
 	"github.com/0xsoniclabs/sonic/gossip/filters"
 	"github.com/Fantom-foundation/lachesis-base/utils/cachescale"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	_ "github.com/ethereum/go-ethereum/eth/tracers/native" // as in sonicd
+	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/stretchr/testify/require"
 )
 
 // executionAPIsDir is the checkout of github.com/ethereum/execution-apis the
@@ -78,22 +87,27 @@ func acceptedDivergences() CompareOptions {
 }
 
 func TestConformance(t *testing.T) {
-	chain := newReplayedChain(t)
-	dispatcher := chain.dispatcher
+	if *executionAPIsDir == "" {
+		t.Skip("Skipping conformance tests: -execution.apis flag not set")
+	}
+	testsDir := filepath.Join(*executionAPIsDir, "tests")
+
+	var genesis core.Genesis
+	require.NoError(t, common.LoadJSON(filepath.Join(testsDir, "genesis.json"), &genesis))
+	rawBlocks := loadChain(t, filepath.Join(testsDir, "chain.rlp"))
+
+	server := rpc.NewServer()
+	t.Cleanup(server.Stop)
+	backend := newReplayBackend(t, &genesis, rawBlocks)
+	require.NoError(t, node.RegisterApis(buildAPIs(t, backend), nil, server))
 
 	// Receipts of pre-Byzantium blocks of the recorded chain carry "root"
 	// instead of "status"; see CompareOptions.ByzantiumBlock.
 	compareOptions := acceptedDivergences()
-	if chain.genesis.Config != nil {
-		compareOptions.ByzantiumBlock = chain.genesis.Config.ByzantiumBlock
-	}
+	compareOptions.ByzantiumBlock = genesis.Config.ByzantiumBlock
 
-	// Discover test vectors
-	vectors, err := DiscoverTestVectors(chain.testsDir)
-	if err != nil {
-		t.Fatalf("Failed to discover test vectors: %v", err)
-	}
-
+	vectors, err := DiscoverTestVectors(testsDir)
+	require.NoError(t, err)
 	for _, key := range unusedExceptions(vectors) {
 		t.Errorf("the exception %q applies to no test vector: remove it from exceptions.go", key)
 	}
@@ -101,18 +115,15 @@ func TestConformance(t *testing.T) {
 	// Every response is validated against the OpenRPC document, and compared
 	// against the recorded values unless the vector is marked speconly. See
 	// CheckResponse.
-	schemas, err := LoadResultSchemas(chain.openRPCFile)
-	if err != nil {
-		t.Fatalf("Failed to load the OpenRPC result schemas: %v", err)
-	}
+	schemas, err := LoadResultSchemas(filepath.Join(*executionAPIsDir, "openrpc.json"))
+	require.NoError(t, err)
 
 	// Run tests grouped by method
 	for method, testVectors := range vectors {
 
 		t.Run(method, func(t *testing.T) {
-			// A method-wide exception is only ever a skip: a known failure
-			// is tracked per vector, so that a fix of one vector is noticed.
-			if e, ok := methodException(method); ok {
+			if e, ok := exceptions[method]; ok {
+				require.Equal(t, skipped, e.kind, "known failures have to be listed per vector")
 				t.Skipf("skipped: %s", e.describe())
 			}
 
@@ -120,20 +131,17 @@ func TestConformance(t *testing.T) {
 				testName := tv.Name()
 
 				t.Run(testName, func(t *testing.T) {
-					exc, hasException := vectorException(method, testName)
+					exc, hasException := exceptions[method+"/"+testName]
 					if hasException && exc.kind == skipped {
 						t.Skipf("skipped: %s", exc.describe())
 					}
 
 					// Execute
-					actual, err := dispatcher.Call(t.Context(), tv.Request)
-					if err != nil {
-						t.Fatalf("Dispatcher call failed: %v", err)
-					}
+					actual := call(t, server, tv.Request)
 
 					// Validate against the specification, and compare against the
 					// recorded values unless the specification leaves them free.
-					err = CheckResponse(schemas, tv, actual, compareOptions)
+					err := CheckResponse(schemas, tv, actual, compareOptions)
 					if hasException && exc.kind == knownFailure {
 						if err == nil {
 							t.Errorf("listed as a known failure, but passes now: "+
@@ -166,70 +174,36 @@ func TestConformance(t *testing.T) {
 	}
 }
 
-// replayedChain is the replayed execution-apis chain,
-// together with a dispatcher serving the RPC APIs on top of the replay.
-type replayedChain struct {
-	// openRPCFile is the OpenRPC document of the execution-apis repository the
-	// chain was recorded from, the specification the responses are validated
-	// against.
-	openRPCFile string
+// loadChain reads the blocks of a chain.rlp file, a stream of RLP-encoded
+// go-ethereum blocks (header + txs + uncles).
+func loadChain(t *testing.T, path string) []*types.Block {
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
 
-	// testsDir is the tests directory of the execution-apis repository the chain
-	// and the test vectors were loaded from.
-	testsDir string
-	// genesis is the genesis of the recorded chain.
-	genesis *core.Genesis
-	// rawBlocks are the recorded blocks after the genesis block, in order.
-	rawBlocks []*types.Block
-	// dispatcher serves the RPC APIs over the replay. It is closed when the test
-	// ends.
-	dispatcher *Dispatcher
+	stream := rlp.NewStream(f, 0)
+	var blocks []*types.Block
+	for {
+		block := new(types.Block)
+		err := stream.Decode(block)
+		if err == io.EOF {
+			require.NotEmpty(t, blocks, "%s holds no blocks", path)
+			return blocks
+		}
+		require.NoError(t, err, "decoding block at index %d", len(blocks))
+		blocks = append(blocks, block)
+	}
 }
 
-// newReplayedChain loads the recorded chain, replays it and returns
-// a dispatcher serving the result. The test is skipped if the execution-apis
-// repository was not provided.
-func newReplayedChain(t *testing.T) *replayedChain {
-	t.Helper()
-
-	if *executionAPIsDir == "" {
-		t.Skip("Skipping conformance tests: -execution.apis flag not set")
-	}
-
-	testsDir := filepath.Join(*executionAPIsDir, "tests")
-
-	genesis, err := LoadGenesis(filepath.Join(testsDir, "genesis.json"))
-	if err != nil {
-		t.Fatalf("Failed to load genesis: %v", err)
-	}
-
-	rawBlocks, err := LoadChain(filepath.Join(testsDir, "chain.rlp"))
-	if err != nil {
-		t.Fatalf("Failed to load chain: %v", err)
-	}
-	if len(rawBlocks) == 0 {
-		t.Fatalf("The recorded chain %s holds no blocks", testsDir)
-	}
-
-	// Build a backend serving the replayed chain.
-	backend, err := BuildBackendFromReplay(t, genesis, rawBlocks)
-	if err != nil {
-		t.Fatalf("Failed to build backend from replay: %v", err)
-	}
-
-	dispatcher, err := NewDispatcher(buildAPIs(t, backend))
-	if err != nil {
-		t.Fatalf("Failed to create dispatcher: %v", err)
-	}
-	t.Cleanup(dispatcher.Close)
-
-	return &replayedChain{
-		testsDir:    testsDir,
-		openRPCFile: filepath.Join(*executionAPIsDir, "openrpc.json"),
-		genesis:     genesis,
-		rawBlocks:   rawBlocks,
-		dispatcher:  dispatcher,
-	}
+// call sends a raw JSON-RPC request through the server's HTTP handler, as a node
+// serves it, and returns the raw response.
+func call(t *testing.T, server *rpc.Server, request json.RawMessage) json.RawMessage {
+	httpRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(request))
+	httpRequest.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, httpRequest)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body)
+	return recorder.Body.Bytes()
 }
 
 // buildAPIs creates the production RPC API handlers over the replayed chain.

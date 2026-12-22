@@ -53,13 +53,11 @@ func TestRecordedEVM_PostMergeBlocksReportTheRecordedEnvironment(t *testing.T) {
 			require.NoError(t, store.Open())
 			defer func() { require.NoError(t, store.Close()) }()
 
-			db, err := openLiveState(store)
-			require.NoError(t, err)
 			before := common.Hash{0xff} // any value the code has to overwrite
-			require.NoError(t, applyGenesisAlloc(db, types.GenesisAlloc{
+			db := newGenesisState(t, store, types.GenesisAlloc{
 				sender:   {Balance: big.NewInt(params.Ether)},
 				contract: {Balance: new(big.Int), Code: code, Storage: map[common.Hash]common.Hash{{}: before}},
-			}))
+			})
 
 			config := params.MergedTestChainConfig
 			tx := types.MustSignNewTx(key, types.LatestSigner(config), &types.LegacyTx{
@@ -76,7 +74,7 @@ func TestRecordedEVM_PostMergeBlocksReportTheRecordedEnvironment(t *testing.T) {
 				BlobGasUsed:   &zero,
 			})
 
-			evm := newRecordedEVM(config, []*types.Block{block})
+			evm := &recordedEVM{config, map[uint64]*types.Block{1: block}}
 			processor := evm.Start(1, 0, 0, db, &recordedChainStore{}, nil, opera.Rules{}, nil, common.Hash{}, nil)
 			processor.Execute(types.Transactions{tx}, block.GasLimit(), 0)
 			_, skipped, receipts, err := processor.Finalize()

@@ -20,7 +20,6 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/0xsoniclabs/sonic/api/rpctest"
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip"
@@ -53,9 +52,9 @@ var (
 // head, while the EVM is served the recorded headers.
 type recordedChainStore struct {
 	*evmstore.Store
-	headers map[uint64]*evmcore.EvmHeader
-	blocks  map[idx.Block]*inter.Block
-	latest  idx.Block
+	recorded map[uint64]*types.Block
+	blocks   map[idx.Block]*inter.Block
+	latest   idx.Block
 }
 
 // newRecordedChainStore creates a store whose head is the genesis block. The
@@ -66,9 +65,9 @@ func newRecordedChainStore(
 	rawBlocks []*types.Block,
 	genesisRoot common.Hash,
 ) *recordedChainStore {
-	headers := map[uint64]*evmcore.EvmHeader{0: toEvmHeader(genesisBlock)}
+	recorded := map[uint64]*types.Block{0: genesisBlock}
 	for _, block := range rawBlocks {
-		headers[block.NumberU64()] = toEvmHeader(block)
+		recorded[block.NumberU64()] = block
 	}
 	genesis := inter.NewBlockBuilder().
 		WithTime(inter.Timestamp(genesisBlock.Time() * 1e9)).
@@ -76,19 +75,19 @@ func newRecordedChainStore(
 		WithBaseFee(new(big.Int)).
 		Build()
 	return &recordedChainStore{
-		Store:   store,
-		headers: headers,
-		blocks:  map[idx.Block]*inter.Block{0: genesis},
+		Store:    store,
+		recorded: recorded,
+		blocks:   map[idx.Block]*inter.Block{0: genesis},
 	}
 }
 
 // Header returns the recorded header of a block. It implements evmcore.DummyChain.
 func (s *recordedChainStore) Header(hash common.Hash, number uint64) *evmcore.EvmHeader {
-	header, found := s.headers[number]
-	if !found || (hash != common.Hash{} && hash != header.Hash) {
+	block, found := s.recorded[number]
+	if !found || (hash != common.Hash{} && hash != block.Hash()) {
 		return nil
 	}
-	return header
+	return toEvmHeader(block)
 }
 
 func (s *recordedChainStore) GetLatestBlockIndex() idx.Block {
@@ -123,15 +122,7 @@ func (s *recordedChainStore) GetUpgradeHeights() []opera.UpgradeHeight {
 // of the recorded chain, and with Ethereum VM semantics.
 type recordedEVM struct {
 	chainConfig *params.ChainConfig
-	blocks      map[idx.Block]*types.Block
-}
-
-func newRecordedEVM(chainConfig *params.ChainConfig, rawBlocks []*types.Block) *recordedEVM {
-	blocks := make(map[idx.Block]*types.Block, len(rawBlocks))
-	for _, block := range rawBlocks {
-		blocks[idx.Block(block.NumberU64())] = block
-	}
-	return &recordedEVM{chainConfig: chainConfig, blocks: blocks}
+	blocks      map[uint64]*types.Block
 }
 
 // Start begins the recorded block of the given number. The parts of the
@@ -151,7 +142,7 @@ func (e *recordedEVM) Start(
 	db.BeginBlock(uint64(number))
 	return &recordedEVMProcessor{
 		chainConfig: e.chainConfig,
-		block:       e.blocks[number],
+		block:       e.blocks[uint64(number)],
 		db:          db,
 		reader:      reader,
 		onNewLog:    onNewLog,
@@ -203,7 +194,7 @@ func (p *recordedEVMProcessor) Execute(txs types.Transactions, gasLimit uint64, 
 // block with.
 func (p *recordedEVMProcessor) environment() (*evmcore.EvmHeader, vm.Config) {
 	header := toEvmHeader(p.block)
-	vmConfig := rpctest.EthereumVmConfig()
+	vmConfig := ethereumVmConfig()
 	if p.block.ExcessBlobGas() != nil {
 		header.BlobBaseFee = eip4844.CalcBlobFee(p.chainConfig, p.block.Header())
 	}
@@ -244,4 +235,11 @@ func toEvmHeader(block *types.Block) *evmcore.EvmHeader {
 	header.Hash = block.Hash()
 	header.GasLimit = block.GasLimit()
 	return header
+}
+
+// ethereumVmConfig returns a VM configuration following the Ethereum reference
+// semantics: the reference interpreter, without any of Sonic's modifications.
+func ethereumVmConfig() vm.Config {
+	interpreter := func(evm *vm.EVM) vm.Interpreter { return vm.NewEvmInterpreter(evm) }
+	return vm.Config{Interpreter: interpreter, InterpreterForTracing: interpreter}
 }

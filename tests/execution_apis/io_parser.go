@@ -56,11 +56,6 @@ func (v TestVector) Name() string {
 	return name
 }
 
-// jsonRPCRequest is used to extract the method name from a request.
-type jsonRPCRequest struct {
-	Method string `json:"method"`
-}
-
 // ParseIOFile parses a single .io file into a slice of TestVector.
 // Format: lines starting with ">>" are requests, lines starting with "<<" are responses.
 // Lines starting with "//" are comments; they carry no data except the
@@ -74,7 +69,7 @@ func ParseIOFile(path string) ([]TestVector, error) {
 
 	var (
 		vectors  []TestVector
-		requests []json.RawMessage
+		request  json.RawMessage // the request awaiting its response
 		specOnly bool
 		scanner  = bufio.NewScanner(f)
 	)
@@ -99,27 +94,29 @@ func ParseIOFile(path string) ([]TestVector, error) {
 
 		if strings.HasPrefix(line, ">>") {
 			payload := strings.TrimSpace(strings.TrimPrefix(line, ">>"))
-			requests = append(requests, json.RawMessage(payload))
+			if request != nil {
+				return nil, fmt.Errorf("request without response in %s", path)
+			}
+			request = json.RawMessage(payload)
 		} else if strings.HasPrefix(line, "<<") {
 			payload := strings.TrimSpace(strings.TrimPrefix(line, "<<"))
-			if len(requests) == 0 {
+			if request == nil {
 				return nil, fmt.Errorf("response without preceding request in %s", path)
 			}
-			req := requests[len(requests)-1]
-			requests = requests[:len(requests)-1]
 
-			var rpcReq jsonRPCRequest
-			if err := json.Unmarshal(req, &rpcReq); err != nil {
+			var rpcReq struct{ Method string }
+			if err := json.Unmarshal(request, &rpcReq); err != nil {
 				return nil, fmt.Errorf("parsing request JSON in %s: %w", path, err)
 			}
 
 			vectors = append(vectors, TestVector{
-				Request:  req,
+				Request:  request,
 				Response: json.RawMessage(payload),
 				Method:   rpcReq.Method,
 				File:     path,
 				Index:    len(vectors),
 			})
+			request = nil
 		}
 	}
 
@@ -127,8 +124,8 @@ func ParseIOFile(path string) ([]TestVector, error) {
 		return nil, fmt.Errorf("scanning .io file: %w", err)
 	}
 
-	if len(requests) > 0 {
-		return nil, fmt.Errorf("unpaired request(s) in %s", path)
+	if request != nil {
+		return nil, fmt.Errorf("request without response in %s", path)
 	}
 
 	// The marker is file-level and may be read after the first pair was parsed.
@@ -139,38 +136,21 @@ func ParseIOFile(path string) ([]TestVector, error) {
 	return vectors, nil
 }
 
-// DiscoverTestVectors walks the tests directory and returns all test vectors
-// grouped by method name (directory name).
+// DiscoverTestVectors returns all test vectors of the tests directory, grouped by
+// method name (directory name).
 func DiscoverTestVectors(testsDir string) (map[string][]TestVector, error) {
-	result := make(map[string][]TestVector)
-
-	entries, err := os.ReadDir(testsDir)
+	ioFiles, err := filepath.Glob(filepath.Join(testsDir, "*", "*.io"))
 	if err != nil {
-		return nil, fmt.Errorf("reading tests directory: %w", err)
+		return nil, fmt.Errorf("globbing .io files in %s: %w", testsDir, err)
 	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		methodDir := filepath.Join(testsDir, entry.Name())
-		ioFiles, err := filepath.Glob(filepath.Join(methodDir, "*.io"))
+	result := make(map[string][]TestVector)
+	for _, ioFile := range ioFiles {
+		vectors, err := ParseIOFile(ioFile)
 		if err != nil {
-			return nil, fmt.Errorf("globbing .io files in %s: %w", methodDir, err)
+			return nil, err
 		}
-
-		for _, ioFile := range ioFiles {
-			vectors, err := ParseIOFile(ioFile)
-			if err != nil {
-				return nil, err
-			}
-			result[entry.Name()] = append(result[entry.Name()], vectors...)
-		}
-	}
-
-	if len(result) == 0 {
-		return nil, fmt.Errorf("no test vectors found in %s", testsDir)
+		method := filepath.Base(filepath.Dir(ioFile))
+		result[method] = append(result[method], vectors...)
 	}
 	return result, nil
 }

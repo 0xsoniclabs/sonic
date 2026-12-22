@@ -30,10 +30,8 @@ type difference struct {
 	// response (".result.blockTimestamp"). A "*" segment stands for every
 	// element of an array (".result.transactions.*.blockTimestamp").
 	missing []string
-	// result is the string reported as the result instead of the recorded one.
-	result string
-	// err is the message of the error reported instead of the recorded result.
-	err string
+	// response is the response reported instead of the recorded one.
+	response string
 }
 
 // CheckKnownFailure checks that a response differs from the recorded one in the
@@ -43,6 +41,9 @@ type difference struct {
 // Missing keys are filled in with their recorded values, and the response has to
 // pass CheckResponse then. The rest of the response is therefore held to the
 // specification and to the recorded values like any other.
+//
+// A response named instead of the recorded one is only compared, as the bug it
+// stands for may violate the specification.
 func CheckKnownFailure(
 	schemas ResultSchemas,
 	vector TestVector,
@@ -50,42 +51,17 @@ func CheckKnownFailure(
 	opts CompareOptions,
 	diff difference,
 ) error {
-	if len(diff.missing) > 0 {
-		filled, err := fillMissingKeys(vector.Response, actual, diff.missing)
-		if err != nil {
-			return err
-		}
-		return CheckResponse(schemas, vector, filled, opts)
+	if (len(diff.missing) > 0) == (diff.response != "") {
+		return errors.New("the known failure has to name either missing keys or a response")
 	}
-
-	var reported struct {
-		Result any `json:"result"`
-		Error  *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+	if diff.response != "" {
+		return CompareJSON(json.RawMessage(diff.response), actual, opts)
 	}
-	if err := json.Unmarshal(actual, &reported); err != nil {
-		return fmt.Errorf("parsing the actual response: %w", err)
+	filled, err := fillMissingKeys(vector.Response, actual, diff.missing)
+	if err != nil {
+		return err
 	}
-	switch {
-	case diff.err != "":
-		if reported.Error == nil {
-			return fmt.Errorf("expected the error %q, got the result %v", diff.err, reported.Result)
-		}
-		if reported.Error.Message != diff.err {
-			return fmt.Errorf("expected the error %q, got %q", diff.err, reported.Error.Message)
-		}
-		return nil
-	case diff.result != "":
-		if reported.Error != nil {
-			return fmt.Errorf("expected the result %s, got the error %q", diff.result, reported.Error.Message)
-		}
-		if reported.Result != diff.result {
-			return fmt.Errorf("expected the result %s, got %v", diff.result, reported.Result)
-		}
-		return nil
-	}
-	return errors.New("the known failure names no difference")
+	return CheckResponse(schemas, vector, filled, opts)
 }
 
 // fillMissingKeys returns the actual response with the keys at the given paths

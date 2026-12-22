@@ -18,11 +18,12 @@ package execution_apis
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"reflect"
-	"sort"
-	"strings"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
@@ -81,29 +82,14 @@ func CompareJSON(expected, actual json.RawMessage, opts CompareOptions) error {
 		return fmt.Errorf("unmarshaling actual: %w", err)
 	}
 
-	c := comparator{opts: opts}
-	return c.compareValues("", exp, act)
+	return opts.compareValues("", exp, act)
 }
 
-// comparator carries the comparison options down the recursion.
-type comparator struct {
-	opts CompareOptions
-}
-
-func (c comparator) compareValues(path string, expected, actual interface{}) error {
+func (c CompareOptions) compareValues(path string, expected, actual interface{}) error {
 	// Known, accepted divergences: the key's presence is checked by the caller
 	// (compareObjects), the value is deliberately not compared.
-	if _, ignored := c.opts.IgnoredValues[path]; ignored {
+	if _, ignored := c.IgnoredValues[path]; ignored {
 		return nil
-	}
-	if expected == nil && actual == nil {
-		return nil
-	}
-	if expected == nil && actual != nil {
-		return fmt.Errorf("at %s: expected null, got %v", pathOrRoot(path), actual)
-	}
-	if expected != nil && actual == nil {
-		return fmt.Errorf("at %s: expected %v, got null", pathOrRoot(path), expected)
 	}
 
 	switch exp := expected.(type) {
@@ -130,49 +116,30 @@ func (c comparator) compareValues(path string, expected, actual interface{}) err
 	}
 }
 
-func (c comparator) compareObjects(path string, expected, actual map[string]interface{}) error {
-	var errs []string
-
-	// Check all expected keys are present and match
-	for key, expVal := range expected {
-		childPath := path + "." + key
+func (c CompareOptions) compareObjects(path string, expected, actual map[string]interface{}) error {
+	var errs []error
+	for _, key := range slices.Sorted(maps.Keys(expected)) {
 		actVal, exists := actual[key]
-		if !exists {
-			if c.isAcceptedPreByzantiumRoot(key, expected, actual) {
-				continue
+		switch {
+		case !exists:
+			if !c.isAcceptedPreByzantiumRoot(key, expected, actual) && !c.isAcceptedMissingHeaderField(key, expected) {
+				errs = append(errs, fmt.Errorf("at %s: missing key %q", pathOrRoot(path), key))
 			}
-			if c.isAcceptedMissingHeaderField(key, expected) {
-				continue
-			}
-			errs = append(errs, fmt.Sprintf("at %s: missing key %q", pathOrRoot(path), key))
-			continue
-		}
-		if c.isIgnoredBlockValue(key, expected) {
-			continue
-		}
-		if c.isAcceptedPreByzantiumReceiptsRoot(key, expected) {
-			continue
-		}
-		if c.isAcceptedPoWDifficulty(key, expected, actual) {
-			continue
-		}
-		if err := c.compareValues(childPath, expVal, actVal); err != nil {
-			errs = append(errs, err.Error())
+		case c.isIgnoredBlockValue(key, expected),
+			c.isAcceptedPreByzantiumReceiptsRoot(key, expected),
+			c.isAcceptedPoWDifficulty(key, expected, actual):
+		default:
+			errs = append(errs, c.compareValues(path+"."+key, expected[key], actVal))
 		}
 	}
-
-	if len(errs) > 0 {
-		sort.Strings(errs)
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // isIgnoredBlockValue reports whether a key is one of the IgnoredBlockValues of a
 // block. The same key of any other object, like the "blobGasUsed" of a receipt, is
 // still compared.
-func (c comparator) isIgnoredBlockValue(key string, expected map[string]interface{}) bool {
-	_, ignored := c.opts.IgnoredBlockValues[key]
+func (c CompareOptions) isIgnoredBlockValue(key string, expected map[string]interface{}) bool {
+	_, ignored := c.IgnoredBlockValues[key]
 	return ignored && isBlockObject(expected)
 }
 
@@ -188,7 +155,7 @@ func (c comparator) isIgnoredBlockValue(key string, expected map[string]interfac
 //   - the missing key is "root",
 //   - the surrounding expected object is a receipt of a pre-Byzantium block,
 //   - the actual receipt carries "status" in its place.
-func (c comparator) isAcceptedPreByzantiumRoot(key string, expected, actual map[string]interface{}) bool {
+func (c CompareOptions) isAcceptedPreByzantiumRoot(key string, expected, actual map[string]interface{}) bool {
 	if key != "root" {
 		return false
 	}
@@ -213,16 +180,16 @@ func (c comparator) isAcceptedPreByzantiumRoot(key string, expected, actual map[
 //   - the surrounding expected object is a block below that block.
 //
 // A receipts root differing at a Byzantium or later block is still a failure.
-func (c comparator) isAcceptedPreByzantiumReceiptsRoot(key string, expected map[string]interface{}) bool {
+func (c CompareOptions) isAcceptedPreByzantiumReceiptsRoot(key string, expected map[string]interface{}) bool {
 	return key == "receiptsRoot" && c.isPreByzantium(expected["number"])
 }
 
 // isPreByzantium reports whether a decoded JSON value is the number of a block
 // below the configured Byzantium block.
-func (c comparator) isPreByzantium(blockNumber any) bool {
+func (c CompareOptions) isPreByzantium(blockNumber any) bool {
 	encoded, _ := blockNumber.(string)
 	number, err := hexutil.DecodeBig(encoded)
-	return err == nil && c.opts.ByzantiumBlock != nil && number.Cmp(c.opts.ByzantiumBlock) < 0
+	return err == nil && c.ByzantiumBlock != nil && number.Cmp(c.ByzantiumBlock) < 0
 }
 
 // isAcceptedPoWDifficulty reports whether a differing "difficulty" is the
@@ -239,7 +206,7 @@ func (c comparator) isPreByzantium(blockNumber any) bool {
 //
 // A post-merge block, whose expected difficulty is zero, must still match, and
 // any other reported difficulty is still a failure.
-func (c comparator) isAcceptedPoWDifficulty(key string, expected, actual map[string]interface{}) bool {
+func (c CompareOptions) isAcceptedPoWDifficulty(key string, expected, actual map[string]interface{}) bool {
 	if key != "difficulty" || !isBlockObject(expected) {
 		return false
 	}
@@ -259,7 +226,7 @@ func (c comparator) isAcceptedPoWDifficulty(key string, expected, actual map[str
 // the block hash from the JSON get a hash other than the block's. The
 // tolerance covers only a missing key in a block: a reported value is still
 // compared, and the keys are still required in any other object.
-func (c comparator) isAcceptedMissingHeaderField(key string, expected map[string]interface{}) bool {
+func (c CompareOptions) isAcceptedMissingHeaderField(key string, expected map[string]interface{}) bool {
 	if key != "parentBeaconBlockRoot" && key != "requestsHash" {
 		return false
 	}
@@ -274,24 +241,17 @@ func isBlockObject(obj map[string]interface{}) bool {
 	return hasNumber && hasParentHash
 }
 
-func (c comparator) compareArrays(path string, expected, actual []interface{}) error {
+func (c CompareOptions) compareArrays(path string, expected, actual []interface{}) error {
 	if len(expected) != len(actual) {
 		return fmt.Errorf("at %s: array length mismatch: expected %d, got %d",
 			pathOrRoot(path), len(expected), len(actual))
 	}
 
-	var errs []string
+	var errs []error
 	for i := range expected {
-		childPath := fmt.Sprintf("%s[%d]", path, i)
-		if err := c.compareValues(childPath, expected[i], actual[i]); err != nil {
-			errs = append(errs, err.Error())
-		}
+		errs = append(errs, c.compareValues(fmt.Sprintf("%s[%d]", path, i), expected[i], actual[i]))
 	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func pathOrRoot(path string) string {

@@ -24,12 +24,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// checkError checks that err contains all wanted messages, or is nil if none is
-// wanted.
+// checkError checks that err contains all wanted messages, or is nil if none or an
+// empty one is wanted.
 func checkError(t *testing.T, err error, want ...string) {
 	t.Helper()
-	if len(want) == 0 {
+	if len(want) == 0 || want[0] == "" {
 		require.NoError(t, err)
+		return
 	}
 	for _, message := range want {
 		require.ErrorContains(t, err, message)
@@ -51,11 +52,7 @@ func runCompareTests(t *testing.T, opts CompareOptions, tests map[string]compare
 				json.RawMessage(`{"result":`+test.actual+`}`),
 				opts,
 			)
-			if test.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, test.wantErr)
+			checkError(t, err, test.wantErr)
 		})
 	}
 }

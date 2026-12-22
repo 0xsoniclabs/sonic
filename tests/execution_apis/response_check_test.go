@@ -17,20 +17,49 @@
 package execution_apis
 
 import (
+	"cmp"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
-	schemas, err := loadSchemas(t, testOpenRPCDocument)
+// testOpenRPCDocument describes one method whose result is a hex quantity, the
+// shape the specification uses for eth_estimateGas and friends.
+const testOpenRPCDocument = `{
+  "methods": [
+    {
+      "name": "eth_estimateGas",
+      "result": {
+        "schema": {
+          "type": "string",
+          "pattern": "^0x(0|[1-9a-f][0-9a-f]*)$"
+        }
+      }
+    }
+  ]
+}`
+
+// loadSchemas loads the result schemas of an OpenRPC document given as a string.
+func loadSchemas(t *testing.T, document string) ResultSchemas {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "openrpc.json")
+	require.NoError(t, os.WriteFile(path, []byte(document), 0600))
+	schemas, err := LoadResultSchemas(path)
 	require.NoError(t, err)
+	return schemas
+}
+
+func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
+	schemas := loadSchemas(t, testOpenRPCDocument)
 
 	const recordedResult = `{"jsonrpc":"2.0","id":1,"result":"0x5316"}`
 	const recordedError = `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"some error"}}`
 
 	tests := map[string]struct {
+		method   string // eth_estimateGas if empty
 		expected string
 		actual   string
 		specOnly bool
@@ -77,12 +106,18 @@ func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
 		"an error where a result is expected fails": {
 			expected: recordedResult,
 			actual:   recordedError,
-			wantErrs: []string{"expected a result, got error"},
+			wantErrs: []string{"expected a result"},
 		},
 		"a response with neither a result nor an error fails": {
 			expected: recordedResult,
 			actual:   `{"jsonrpc":"2.0","id":1}`,
-			wantErrs: []string{"neither a result nor an error"},
+			wantErrs: []string{"expected a result"},
+		},
+		"a method without a schema is reported": {
+			method:   "eth_unknownMethod",
+			expected: recordedResult,
+			actual:   recordedResult,
+			wantErrs: []string{"no result schema for eth_unknownMethod"},
 		},
 		"a recorded error is compared, and a matching one passes": {
 			expected: recordedError,
@@ -103,7 +138,7 @@ func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			vector := TestVector{
-				Method:   "eth_estimateGas",
+				Method:   cmp.Or(test.method, "eth_estimateGas"),
 				Response: json.RawMessage(test.expected),
 				SpecOnly: test.specOnly,
 			}
@@ -114,30 +149,13 @@ func TestCheckResponse_ValidatesAndCompares(t *testing.T) {
 	}
 }
 
-func TestCheckResponse_ReportsAMethodWithoutASchema(t *testing.T) {
-	schemas, err := loadSchemas(t, testOpenRPCDocument)
-	require.NoError(t, err)
-
-	vector := TestVector{
-		Method:   "eth_unknownMethod",
-		Response: json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`),
-	}
-
-	err = CheckResponse(schemas, vector, json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`), CompareOptions{})
-	require.ErrorContains(t, err, "no result schema for eth_unknownMethod")
-}
-
 // strictObjectDocument describes a method whose result is a closed object, the
 // shape eth_config has: every member is required and nothing else is allowed.
 const strictObjectDocument = `{
-  "openrpc": "1.2.4",
-  "info": {"title": "test", "version": "0"},
   "methods": [
     {
       "name": "eth_config",
-      "params": [],
       "result": {
-        "name": "Configuration",
         "schema": {
           "type": "object",
           "additionalProperties": false,
@@ -159,14 +177,14 @@ const strictObjectDocument = `{
 }`
 
 func TestCheckResponse_ValidatesTheResponseWithoutItsSpecExtensions(t *testing.T) {
-	schemas, err := loadSchemas(t, strictObjectDocument)
-	require.NoError(t, err)
+	schemas := loadSchemas(t, strictObjectDocument)
 
 	const recorded = `{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1"}}}`
 	const withExtension = `{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1","blockHeight":"0x5"}}}`
 	extension := map[string]string{".result.current.blockHeight": "Sonic activates upgrades by block"}
 
 	tests := map[string]struct {
+		expected string // recorded if empty
 		actual   string
 		opts     CompareOptions
 		wantErrs []string
@@ -188,6 +206,12 @@ func TestCheckResponse_ValidatesTheResponseWithoutItsSpecExtensions(t *testing.T
 			actual: recorded,
 			opts:   CompareOptions{SpecExtensions: extension},
 		},
+		"a recorded extension is still compared": {
+			expected: withExtension,
+			actual:   `{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1","blockHeight":"0x6"}}}`,
+			opts:     CompareOptions{SpecExtensions: extension},
+			wantErrs: []string{"at .result.current.blockHeight: expected 0x5, got 0x6"},
+		},
 		"a path that does not name a result field is reported": {
 			actual:   recorded,
 			opts:     CompareOptions{SpecExtensions: map[string]string{".current.blockHeight": "misspelled"}},
@@ -199,28 +223,11 @@ func TestCheckResponse_ValidatesTheResponseWithoutItsSpecExtensions(t *testing.T
 		t.Run(name, func(t *testing.T) {
 			vector := TestVector{
 				Method:   "eth_config",
-				Response: json.RawMessage(recorded),
+				Response: json.RawMessage(cmp.Or(test.expected, recorded)),
 			}
 
 			err := CheckResponse(schemas, vector, json.RawMessage(test.actual), test.opts)
 			checkError(t, err, test.wantErrs...)
 		})
 	}
-}
-
-func TestCheckResponse_KeepsTheExtensionInTheComparedResponse(t *testing.T) {
-	// The extension is removed for the validation only: a vector that records a
-	// value for it must still be compared against it.
-	schemas, err := loadSchemas(t, strictObjectDocument)
-	require.NoError(t, err)
-
-	vector := TestVector{
-		Method:   "eth_config",
-		Response: json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1","blockHeight":"0x5"}}}`),
-	}
-	opts := CompareOptions{SpecExtensions: map[string]string{".result.current.blockHeight": "Sonic activates upgrades by block"}}
-
-	actual := json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"current":{"chainId":"0x1","blockHeight":"0x6"}}}`)
-	err = CheckResponse(schemas, vector, actual, opts)
-	require.ErrorContains(t, err, ".result.current.blockHeight")
 }

@@ -23,12 +23,6 @@ import (
 	"strings"
 )
 
-// jsonRPCResponse is the part of a JSON-RPC response this suite inspects.
-type jsonRPCResponse struct {
-	Result json.RawMessage `json:"result"`
-	Error  json.RawMessage `json:"error"`
-}
-
 // CheckResponse checks the response a vector produced.
 //
 // Every response is validated against the OpenRPC document, and a response
@@ -59,100 +53,50 @@ func CheckResponse(
 	actual json.RawMessage,
 	opts CompareOptions,
 ) error {
-	var expected jsonRPCResponse
+	var expected, reported map[string]any
 	if err := json.Unmarshal(vector.Response, &expected); err != nil {
 		return fmt.Errorf("parsing the expected response: %w", err)
 	}
-	if expected.Error != nil {
+	if _, failed := expected["error"]; failed {
 		return CompareJSON(vector.Response, actual, opts)
 	}
-
-	var reported jsonRPCResponse
 	if err := json.Unmarshal(actual, &reported); err != nil {
 		return fmt.Errorf("parsing the actual response: %w", err)
 	}
-	if reported.Result == nil {
-		if reported.Error != nil {
-			return fmt.Errorf("expected a result, got error %s", reported.Error)
-		}
-		return errors.New("the response carries neither a result nor an error")
+	result, found := reported["result"]
+	if !found {
+		return fmt.Errorf("expected a result, got %s", actual)
 	}
 
 	// The specification is applied to the response without the fields Sonic
 	// documents as extensions, which the document's additionalProperties: false
 	// objects would otherwise reject outright - taking the rest of the response
-	// with them.
-	validated, err := withoutSpecExtensions(reported.Result, opts.SpecExtensions)
-	if err != nil {
-		return fmt.Errorf("removing the specification extensions: %w", err)
+	// with them. The comparison below still sees them.
+	for path := range opts.SpecExtensions {
+		segments, ok := strings.CutPrefix(path, ".result.")
+		if !ok {
+			return fmt.Errorf("the extension path %q does not name a field of a result", path)
+		}
+		removeAtPath(result, strings.Split(segments, "."))
 	}
 
 	// Both checks run, so that a response which is invalid *and* reports the
 	// wrong values says so once rather than over two runs.
-	var errs []error
-	if err := schemas.Validate(vector.Method, validated); err != nil {
-		errs = append(errs, err)
-	}
+	err := schemas.Validate(vector.Method, result)
 	if !vector.SpecOnly {
-		if err := CompareJSON(vector.Response, actual, opts); err != nil {
-			errs = append(errs, err)
-		}
+		err = errors.Join(err, CompareJSON(vector.Response, actual, opts))
 	}
-	return errors.Join(errs...)
+	return err
 }
 
-// withoutSpecExtensions returns the result with the given paths removed, so
-// that fields Sonic adds beyond the specification do not fail an
-// additionalProperties: false object of the OpenRPC document.
-//
-// Paths are the ones CompareOptions uses, rooted at the response
-// (".result.current.blockHeight"), so that one path names the same field for
-// both the comparison and the validation. A path that names nothing in this
-// response is not an error: the same table serves every method, and a field
-// Sonic omits is the validation's business, not this function's.
-func withoutSpecExtensions(result json.RawMessage, extensions map[string]string) (json.RawMessage, error) {
-	if len(extensions) == 0 {
-		return result, nil
-	}
-	var value any
-	if err := json.Unmarshal(result, &value); err != nil {
-		return nil, fmt.Errorf("parsing the result: %w", err)
-	}
-	removed := false
-	for path := range extensions {
-		segments, ok := strings.CutPrefix(path, ".result.")
-		if !ok {
-			return nil, fmt.Errorf("the extension path %q does not name a field of a result", path)
-		}
-		if removeAtPath(value, strings.Split(segments, ".")) {
-			removed = true
-		}
-	}
-	if !removed {
-		return result, nil
-	}
-	stripped, err := json.Marshal(value)
-	if err != nil {
-		return nil, fmt.Errorf("re-encoding the result: %w", err)
-	}
-	return stripped, nil
-}
-
-// removeAtPath deletes the field the segments name from the decoded JSON value
-// and reports whether it removed anything. Only object segments are followed:
-// no extension is inside an array today, and silently walking one would hide a
-// path that stopped matching.
-func removeAtPath(value any, segments []string) bool {
-	object, ok := value.(map[string]any)
-	if !ok || len(segments) == 0 {
-		return false
-	}
+// removeAtPath deletes the field the segments name, if present, from the decoded
+// JSON value. Only object segments are followed: no extension is inside an array
+// today.
+func removeAtPath(value any, segments []string) {
+	object, _ := value.(map[string]any)
 	if len(segments) == 1 {
-		if _, found := object[segments[0]]; !found {
-			return false
-		}
 		delete(object, segments[0])
-		return true
+		return
 	}
-	return removeAtPath(object[segments[0]], segments[1:])
+	removeAtPath(object[segments[0]], segments[1:])
 }

@@ -19,17 +19,12 @@ package execution_apis
 import (
 	"encoding/json"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 const timeAndNonceDocument = `{
-  "openrpc": "1.2.4",
-  "info": {"title": "test", "version": "0"},
   "methods": [{
     "name": "eth_test",
-    "params": [],
-    "result": {"name": "Result", "schema": {
+    "result": {"schema": {
       "type": "object",
       "required": ["time"],
       "properties": {"nonce": {"type": "string", "pattern": "^0x"}}
@@ -38,10 +33,10 @@ const timeAndNonceDocument = `{
 }`
 
 func TestCheckKnownFailure_AcceptsOnlyTheNamedDifference(t *testing.T) {
-	schemas, err := loadSchemas(t, timeAndNonceDocument)
-	require.NoError(t, err)
+	schemas := loadSchemas(t, timeAndNonceDocument)
 
 	const object = `{"result":{"time":"0x1","nonce":"0x2"}}`
+	const other = `{"result":{"time":"0x1","nonce":"0x3"}}`
 	const list = `{"result":{"time":"0x1","txs":[{"time":"0x1","nonce":"0x2"},{"time":"0x1","nonce":"0x3"}]}}`
 	const failure = `{"error":{"code":-32000,"message":"block not found"}}`
 	missingTime := difference{missing: []string{".result.time"}}
@@ -93,57 +88,46 @@ func TestCheckKnownFailure_AcceptsOnlyTheNamedDifference(t *testing.T) {
 			wantErr: "array length mismatch",
 		},
 		"the named error": {
-			expected: object, actual: failure, diff: difference{err: "block not found"},
+			expected: object, actual: failure, diff: difference{response: failure},
 		},
-		"another error": {
-			expected: object, actual: failure, diff: difference{err: "header not found"},
-			wantErr: `got "block not found"`,
+		"another error message": {
+			expected: object, actual: `{"error":{"code":-32000,"message":"header not found"}}`, diff: difference{response: failure},
+			wantErr: "expected block not found, got header not found",
+		},
+		"another error code": {
+			expected: object, actual: `{"error":{"code":-32001,"message":"block not found"}}`, diff: difference{response: failure},
+			wantErr: "at .error.code",
 		},
 		"a result instead of the named error": {
-			expected: object, actual: `{"result":"0x1"}`, diff: difference{err: "block not found"},
-			wantErr: "got the result 0x1",
+			expected: object, actual: object, diff: difference{response: failure},
+			wantErr: `missing key "error"`,
 		},
 		"the named result": {
-			expected: `{"result":"0x1"}`, actual: `{"result":"0x2"}`, diff: difference{result: "0x2"},
+			expected: object, actual: other, diff: difference{response: other},
 		},
 		"another result": {
-			expected: `{"result":"0x1"}`, actual: `{"result":"0x3"}`, diff: difference{result: "0x2"},
-			wantErr: "expected the result 0x2, got 0x3",
+			expected: object, actual: `{"result":{"time":"0x1","nonce":"0x4"}}`, diff: difference{response: other},
+			wantErr: "at .result.nonce: expected 0x3, got 0x4",
 		},
 		"an error instead of the named result": {
-			expected: `{"result":"0x1"}`, actual: failure, diff: difference{result: "0x2"},
-			wantErr: "got the error",
+			expected: object, actual: failure, diff: difference{response: other},
+			wantErr: `missing key "result"`,
 		},
 		"no difference is named": {
 			expected: object, actual: `{"result":{"nonce":"0x2"}}`,
-			wantErr: "names no difference",
+			wantErr: "has to name either",
+		},
+		"two differences are named": {
+			expected: object, actual: `{"result":{"nonce":"0x2"}}`,
+			diff:    difference{missing: missingTime.missing, response: other},
+			wantErr: "has to name either",
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			vector := TestVector{Method: "eth_test", Response: json.RawMessage(test.expected)}
 			err := CheckKnownFailure(schemas, vector, json.RawMessage(test.actual), CompareOptions{}, test.diff)
-			if test.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, test.wantErr)
+			checkError(t, err, test.wantErr)
 		})
-	}
-}
-
-func TestExceptions_ExactlyTheKnownFailuresNameOneDifference(t *testing.T) {
-	for key, e := range exceptions {
-		named := 0
-		for _, isSet := range []bool{len(e.diff.missing) > 0, e.diff.result != "", e.diff.err != ""} {
-			if isSet {
-				named++
-			}
-		}
-		want := 0
-		if e.kind == knownFailure {
-			want = 1
-		}
-		require.Equal(t, want, named, key)
 	}
 }
