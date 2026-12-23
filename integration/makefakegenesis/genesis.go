@@ -32,6 +32,7 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	"github.com/0xsoniclabs/sonic/integration/makegenesis"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/drivertype"
@@ -112,6 +113,15 @@ func FakeGenesisStoreWithRulesAndStart(
 		builder.SetNonce(c.Address, 1)
 		for key, val := range c.Storage {
 			builder.SetStorage(c.Address, key, val)
+		}
+		if c.Address == netrules.GetAddress() {
+			storage, err := netrules.InitialStorage(rules)
+			if err != nil {
+				return nil, err
+			}
+			for key, val := range storage {
+				builder.SetStorage(c.Address, key, val)
+			}
 		}
 	}
 
