@@ -27,7 +27,7 @@ For optimal compatibility and stability, it is recommended to use the most recen
 
 ### Fixed
 
-## [2.2.9] - 18 December 2026
+## [2.2.9] - 28 December 2026
 
 Version 2.2.9 aligns several RPC methods with go-ethereum and improves their performance and stability. Upgrading is recommended for node operators who serve RPC requests.
 
