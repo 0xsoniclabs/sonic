@@ -443,6 +443,26 @@ func TestEthApiBackend_HeaderByNumber_MatchesTheFullBlockWithoutReadingIt(t *tes
 	require.Nil(header)
 }
 
+func TestEthApiBackend_HeaderByHash_ReturnsHeaderOrNilForUnknownHash(t *testing.T) {
+	require := require.New(t)
+	store, err := NewMemStore(t)
+	require.NoError(err)
+	block := inter.NewBlockBuilder().WithNumber(1).Build()
+	store.SetBlock(1, block)
+	store.SetBlockIndex(block.Hash(), 1)
+	setLatestBlockIndex(store, 1)
+	backend := &EthAPIBackend{svc: &Service{store: store}, state: &EvmStateReader{store: store}}
+
+	header, err := backend.HeaderByHash(t.Context(), block.Hash())
+	require.NoError(err)
+	require.NotNil(header)
+	require.Equal(block.Hash(), header.Hash)
+
+	header, err = backend.HeaderByHash(t.Context(), common.Hash{0xde, 0xad})
+	require.NoError(err)
+	require.Nil(header)
+}
+
 func TestEthApiBackend_ResolveRpcBlockNumberOrHash_ResolvesNumbersTagsAndHashes(t *testing.T) {
 	store, err := NewMemStore(t)
 	require.NoError(t, err)
