@@ -476,9 +476,9 @@ func (sim *simulator) processBlock(
 // address, so a call from it stays internal, as the driver's transactions are.
 //
 // The query runs on the request's gas pool, which earlier calls may have spent.
-// A request whose nonce is wrong is therefore refused for its nonce first, as
-// block processing leaves it out whether a subsidy covers it or not. Otherwise
-// the query running out of gas would hide the reason the call is invalid.
+// A request whose nonce is wrong is therefore not queried for, so that the query
+// running out of gas does not hide why the call is invalid. Running the call
+// refuses it, as block processing does whether a subsidy covers it or not.
 //
 // The registry is queried in a snapshot that is reverted, so the query leaves
 // nothing behind in the state the call then runs on.
@@ -502,9 +502,8 @@ func (sim *simulator) isCoveredBySubsidy(
 	if !subsidies.IsSponsorshipRequest(request) {
 		return false, nil
 	}
-	if err := checkSimNonce(from, tx.Nonce(), state.GetNonce(from)); err != nil {
-		// The words of applySimMessage, which refuses the nonce of any other call.
-		return false, fmt.Errorf("err: %w (supplied gas %d)", err, min(tx.Gas(), sim.gp.Available(false, 0)))
+	if nonce := state.GetNonce(from); tx.Nonce() != nonce || nonce == math.MaxUint64 {
+		return false, nil
 	}
 	snapshot := state.Snapshot()
 	sponsorship, err := subsidies.IsCovered(sim.rules.upgrades, evm, simSenderSigner{Signer: signer, from: from}, request, baseFee)
@@ -513,20 +512,6 @@ func (sim *simulator) isCoveredBySubsidy(
 		return false, fmt.Errorf("failed to query subsidies registry: %w", err)
 	}
 	return sponsorship.IsSponsored(), nil
-}
-
-// checkSimNonce checks the nonce of a call against its sender's in the state, as
-// the EVM's state transition does before it runs a message.
-func checkSimNonce(from common.Address, have, want uint64) error {
-	switch {
-	case want < have:
-		return fmt.Errorf("%w: address %v, tx: %d state: %d", core.ErrNonceTooHigh, from.Hex(), have, want)
-	case want > have:
-		return fmt.Errorf("%w: address %v, tx: %d state: %d", core.ErrNonceTooLow, from.Hex(), have, want)
-	case want == math.MaxUint64:
-		return fmt.Errorf("%w: address %v, nonce: %d", core.ErrNonceMax, from.Hex(), want)
-	}
-	return nil
 }
 
 // gasPoolVM runs each registry query on the request's gas pool. A state
