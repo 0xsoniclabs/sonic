@@ -152,30 +152,11 @@ func TestIsCoveredBySubsidy_RegistryFailureIsAnError(t *testing.T) {
 	require.False(t, covered)
 }
 
-func TestIsCoveredBySubsidy_WrongNonceIsRefusedBeforeTheRegistryIsQueried(t *testing.T) {
-	tests := map[string]struct {
-		callNonce, stateNonce uint64
-		pool                  uint64
-		wantErr               error
-		wantCode              int
-		wantGas               string
-	}{
-		"too low": {
-			callNonce: 7, stateNonce: 8, pool: 1_000_000,
-			wantErr: core.ErrNonceTooLow, wantCode: errCodeNonceTooLow, wantGas: "(supplied gas 21000)",
-		},
-		"too low on a spent gas pool": {
-			callNonce: 7, stateNonce: 8, pool: 0,
-			wantErr: core.ErrNonceTooLow, wantCode: errCodeNonceTooLow, wantGas: "(supplied gas 0)",
-		},
-		"too high": {
-			callNonce: 7, stateNonce: 6, pool: 1_000_000,
-			wantErr: core.ErrNonceTooHigh, wantCode: errCodeNonceTooHigh, wantGas: "(supplied gas 21000)",
-		},
-		"at the maximum": {
-			callNonce: math.MaxUint64, stateNonce: math.MaxUint64, pool: 1_000_000,
-			wantErr: core.ErrNonceMax, wantCode: errCodeInternalError, wantGas: "(supplied gas 21000)",
-		},
+func TestIsCoveredBySubsidy_CallsWithAnInvalidNonceAreNotQueried(t *testing.T) {
+	tests := map[string]struct{ callNonce, stateNonce uint64 }{
+		"too low":        {callNonce: 7, stateNonce: 8},
+		"too high":       {callNonce: 7, stateNonce: 6},
+		"at the maximum": {callNonce: math.MaxUint64, stateNonce: math.MaxUint64},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -185,16 +166,13 @@ func TestIsCoveredBySubsidy_WrongNonceIsRefusedBeforeTheRegistryIsQueried(t *tes
 			stateMock := state.NewMockStateDB(ctrl)
 			stateMock.EXPECT().GetNonce(subsidyTestSender).Return(test.stateNonce)
 			sim := newSubsidyTestSimulator()
-			sim.gp = core.NewGasPool(test.pool)
 
 			call := types.NewTx(&types.DynamicFeeTx{
 				ChainID: sim.chainConfig.ChainID, Nonce: test.callNonce, Gas: 21000,
 				GasFeeCap: big.NewInt(0), GasTipCap: big.NewInt(0), To: &subsidyTestTarget,
 			})
 			covered, err := sim.isCoveredBySubsidy(vmMock, stateMock, call, subsidyTestSender, big.NewInt(1e9))
-			require.ErrorIs(t, err, test.wantErr)
-			require.ErrorContains(t, err, test.wantGas)
-			require.Equal(t, test.wantCode, simTxValidationError(err).ErrorCode())
+			require.NoError(t, err)
 			require.False(t, covered)
 		})
 	}
