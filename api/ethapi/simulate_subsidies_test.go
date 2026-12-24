@@ -19,6 +19,7 @@ package ethapi
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/big"
 	"testing"
 
@@ -113,6 +114,7 @@ func TestIsCoveredBySubsidy_ReportsWhetherTheRegistryCoversTheCall(t *testing.T)
 
 			chooseFundInput := expectRegistry(vmMock, test.fund)
 			gomock.InOrder(
+				stateMock.EXPECT().GetNonce(subsidyTestSender).Return(uint64(7)),
 				stateMock.EXPECT().Snapshot().Return(3),
 				stateMock.EXPECT().RevertToSnapshot(3),
 			)
@@ -139,6 +141,7 @@ func TestIsCoveredBySubsidy_RegistryFailureIsAnError(t *testing.T) {
 	vmMock.EXPECT().Call(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil, vm.GasBudget{}, injected)
 	gomock.InOrder(
+		stateMock.EXPECT().GetNonce(subsidyTestSender).Return(uint64(7)),
 		stateMock.EXPECT().Snapshot().Return(5),
 		stateMock.EXPECT().RevertToSnapshot(5),
 	)
@@ -147,6 +150,54 @@ func TestIsCoveredBySubsidy_RegistryFailureIsAnError(t *testing.T) {
 	require.ErrorIs(t, err, injected)
 	require.ErrorContains(t, err, "failed to query subsidies registry")
 	require.False(t, covered)
+}
+
+func TestIsCoveredBySubsidy_WrongNonceIsRefusedBeforeTheRegistryIsQueried(t *testing.T) {
+	tests := map[string]struct {
+		callNonce, stateNonce uint64
+		pool                  uint64
+		wantErr               error
+		wantCode              int
+		wantGas               string
+	}{
+		"too low": {
+			callNonce: 7, stateNonce: 8, pool: 1_000_000,
+			wantErr: core.ErrNonceTooLow, wantCode: errCodeNonceTooLow, wantGas: "(supplied gas 21000)",
+		},
+		"too low on a spent gas pool": {
+			callNonce: 7, stateNonce: 8, pool: 0,
+			wantErr: core.ErrNonceTooLow, wantCode: errCodeNonceTooLow, wantGas: "(supplied gas 0)",
+		},
+		"too high": {
+			callNonce: 7, stateNonce: 6, pool: 1_000_000,
+			wantErr: core.ErrNonceTooHigh, wantCode: errCodeNonceTooHigh, wantGas: "(supplied gas 21000)",
+		},
+		"at the maximum": {
+			callNonce: math.MaxUint64, stateNonce: math.MaxUint64, pool: 1_000_000,
+			wantErr: core.ErrNonceMax, wantCode: errCodeInternalError, wantGas: "(supplied gas 21000)",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			// No expectations: the registry may not be queried.
+			vmMock := subsidies.NewMockVirtualMachine(ctrl)
+			stateMock := state.NewMockStateDB(ctrl)
+			stateMock.EXPECT().GetNonce(subsidyTestSender).Return(test.stateNonce)
+			sim := newSubsidyTestSimulator()
+			sim.gp = core.NewGasPool(test.pool)
+
+			call := types.NewTx(&types.DynamicFeeTx{
+				ChainID: sim.chainConfig.ChainID, Nonce: test.callNonce, Gas: 21000,
+				GasFeeCap: big.NewInt(0), GasTipCap: big.NewInt(0), To: &subsidyTestTarget,
+			})
+			covered, err := sim.isCoveredBySubsidy(vmMock, stateMock, call, subsidyTestSender, big.NewInt(1e9))
+			require.ErrorIs(t, err, test.wantErr)
+			require.ErrorContains(t, err, test.wantGas)
+			require.Equal(t, test.wantCode, simTxValidationError(err).ErrorCode())
+			require.False(t, covered)
+		})
+	}
 }
 
 func TestIsCoveredBySubsidy_CallsThatAreNoSponsorshipRequestAreNotQueried(t *testing.T) {
