@@ -18,6 +18,7 @@ package gas_subsidies
 
 import (
 	"context"
+	"maps"
 	"math/big"
 	"testing"
 	"time"
@@ -147,6 +148,29 @@ func TestGasSubsidies_SimulateWithValidation_RegistryQueryIsBoundedAndLeavesNoTr
 		err := client.Client().CallContext(ctx, &result, "eth_simulateV1", opts, "latest")
 		require.ErrorContains(t, err, "failed to query subsidies registry")
 		require.ErrorContains(t, err, "out of gas")
+	})
+
+	t.Run("wrong nonce is reported after a call spent the gas pool", func(t *testing.T) {
+		// The first call names no gas, so it gets all of the pool, and burns it.
+		spender := common.Address{0x43}
+		spend := maps.Clone(zeroFeeCall)
+		spend["to"] = spender
+		delete(spend, "gas")
+		wrongNonce := maps.Clone(zeroFeeCall)
+		wrongNonce["nonce"] = hexutil.Uint64(7)
+		opts := map[string]any{
+			"blockStateCalls": []any{map[string]any{
+				"blockOverrides": map[string]any{"baseFeePerGas": (*hexutil.Big)(big.NewInt(0))},
+				"stateOverrides": map[string]any{
+					spender.Hex(): map[string]any{"code": hexutil.Bytes{0xfe}}, // INVALID
+				},
+				"calls": []any{spend, wrongNonce},
+			}},
+			"validation": true,
+		}
+		var result any
+		err := client.Client().Call(&result, "eth_simulateV1", opts, "latest")
+		require.ErrorContains(t, err, "nonce too high")
 	})
 
 	t.Run("logs of the registry query do not shift the log index", func(t *testing.T) {
