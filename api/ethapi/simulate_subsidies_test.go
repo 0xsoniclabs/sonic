@@ -19,6 +19,7 @@ package ethapi
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/big"
 	"testing"
 
@@ -113,6 +114,7 @@ func TestIsCoveredBySubsidy_ReportsWhetherTheRegistryCoversTheCall(t *testing.T)
 
 			chooseFundInput := expectRegistry(vmMock, test.fund)
 			gomock.InOrder(
+				stateMock.EXPECT().GetNonce(subsidyTestSender).Return(uint64(7)),
 				stateMock.EXPECT().Snapshot().Return(3),
 				stateMock.EXPECT().RevertToSnapshot(3),
 			)
@@ -139,6 +141,7 @@ func TestIsCoveredBySubsidy_RegistryFailureIsAnError(t *testing.T) {
 	vmMock.EXPECT().Call(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil, vm.GasBudget{}, injected)
 	gomock.InOrder(
+		stateMock.EXPECT().GetNonce(subsidyTestSender).Return(uint64(7)),
 		stateMock.EXPECT().Snapshot().Return(5),
 		stateMock.EXPECT().RevertToSnapshot(5),
 	)
@@ -147,6 +150,32 @@ func TestIsCoveredBySubsidy_RegistryFailureIsAnError(t *testing.T) {
 	require.ErrorIs(t, err, injected)
 	require.ErrorContains(t, err, "failed to query subsidies registry")
 	require.False(t, covered)
+}
+
+func TestIsCoveredBySubsidy_CallsWithAnInvalidNonceAreNotQueried(t *testing.T) {
+	tests := map[string]struct{ callNonce, stateNonce uint64 }{
+		"too low":        {callNonce: 7, stateNonce: 8},
+		"too high":       {callNonce: 7, stateNonce: 6},
+		"at the maximum": {callNonce: math.MaxUint64, stateNonce: math.MaxUint64},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			// No expectations: the registry may not be queried.
+			vmMock := subsidies.NewMockVirtualMachine(ctrl)
+			stateMock := state.NewMockStateDB(ctrl)
+			stateMock.EXPECT().GetNonce(subsidyTestSender).Return(test.stateNonce)
+			sim := newSubsidyTestSimulator()
+
+			call := types.NewTx(&types.DynamicFeeTx{
+				ChainID: sim.chainConfig.ChainID, Nonce: test.callNonce, Gas: 21000,
+				GasFeeCap: big.NewInt(0), GasTipCap: big.NewInt(0), To: &subsidyTestTarget,
+			})
+			covered, err := sim.isCoveredBySubsidy(vmMock, stateMock, call, subsidyTestSender, big.NewInt(1e9))
+			require.NoError(t, err)
+			require.False(t, covered)
+		})
+	}
 }
 
 func TestIsCoveredBySubsidy_CallsThatAreNoSponsorshipRequestAreNotQueried(t *testing.T) {
