@@ -850,9 +850,13 @@ func (h *handler) handleMsg(p *peer) (err error) {
 		// This allows to reuse instances of already known transactions, which
 		// already have cached the sender. Saving the cost of resolving the
 		// the signature again.
+		// Blob transactions are kept, since their hash does not cover the sidecar.
 		for i := range events {
 			txs := events[i].Transactions()
 			for i := range txs {
+				if txs[i].Type() == types.BlobTxType {
+					continue
+				}
 				if tx := h.txpool.Get(txs[i].Hash()); tx != nil {
 					txs[i] = tx
 				}
