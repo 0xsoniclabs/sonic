@@ -148,8 +148,7 @@ func ValidateTxForNetwork(tx *types.Transaction, rules NetworkRules, chain State
 			return ErrTxTypeNotSupported
 		}
 		// Sonic only supports Blob transactions without blob data.
-		if len(tx.BlobHashes()) > 0 ||
-			(tx.BlobTxSidecar() != nil && len(tx.BlobTxSidecar().BlobHashes()) > 0) {
+		if len(tx.BlobHashes()) > 0 || tx.BlobTxSidecar() != nil {
 			return ErrNonEmptyBlobTx
 		}
 	}

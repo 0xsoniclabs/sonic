@@ -566,16 +566,21 @@ func TestValidateTxForNetwork_Blobs_RejectsTxWith(t *testing.T) {
 		require.ErrorIs(t, err, ErrNonEmptyBlobTx)
 	})
 
-	t.Run("blob tx with non-empty sidecar", func(t *testing.T) {
+	sidecars := map[string]*types.BlobTxSidecar{
+		"non-empty sidecar":    {Commitments: []kzg4844.Commitment{{0x01}}},
+		"empty sidecar":        {},
+		"sidecar with a proof": {Proofs: []kzg4844.Proof{{0x01}}},
+		"sidecar with a blob":  {Blobs: make([]kzg4844.Blob, 1)},
+	}
+	for name, sidecar := range sidecars {
+		t.Run("blob tx with "+name, func(t *testing.T) {
+			tx := types.NewTx(&types.BlobTx{Sidecar: sidecar})
 
-		tx := types.NewTx(&types.BlobTx{
-			Sidecar: &types.BlobTxSidecar{Commitments: []kzg4844.Commitment{{0x01}}},
+			rules := NetworkRules{eip2718: true, eip1559: true, eip4844: true}
+			err := ValidateTxForNetwork(tx, rules, nil, nil)
+			require.ErrorIs(t, err, ErrNonEmptyBlobTx)
 		})
-
-		rules := NetworkRules{eip2718: true, eip1559: true, eip4844: true}
-		err := ValidateTxForNetwork(tx, rules, nil, nil)
-		require.ErrorIs(t, err, ErrNonEmptyBlobTx)
-	})
+	}
 }
 
 func TestValidateTxForNetwork_Gas_RejectsTx_IntrinsicGasTooLow(t *testing.T) {
