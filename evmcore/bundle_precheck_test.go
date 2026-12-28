@@ -27,6 +27,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
@@ -349,6 +350,97 @@ func Test_GetBundleState_ChecksForNonceConflicts(t *testing.T) {
 
 			got := getBundleState(chainState, db, envelope, acceptEverything)
 			require.Equal(t, test.result, got)
+		})
+	}
+}
+
+func Test_GetBundleState_SponsorshipRequestWithOversizedValue_ReturnsNonExecutable(t *testing.T) {
+	// The transaction pool rejects bundles containing such requests before the
+	// trial-run. This test makes sure that the trial-run does not depend on it,
+	// since a panic there leaves the pool locked or terminates the node.
+
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+	outdatedKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	sponsoredKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	outdated := bundle.Step(outdatedKey, &types.AccessListTx{
+		To:       &common.Address{0x42},
+		Gas:      21_000,
+		GasPrice: big.NewInt(1), // < not a sponsorship request
+	})
+	oversized := bundle.Step(sponsoredKey, &types.AccessListTx{
+		To:    &common.Address{0x42},
+		Gas:   21_000,
+		Value: new(big.Int).Lsh(big.NewInt(1), 256),
+	})
+
+	nested := bundle.NewBuilder().WithSigner(signer).AllOf(oversized).Build()
+
+	tests := map[string]bundle.BuilderStep{
+		"only step":                              bundle.AllOf(oversized),
+		"alternative to an outdated transaction": bundle.OneOf(outdated, oversized),
+		"nested bundle":                          bundle.AllOf(bundle.Step(sponsoredKey, nested)),
+	}
+
+	for name, root := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			envelope := bundle.NewBuilder().WithSigner(signer).With(root).Build()
+
+			upgrades := opera.GetBrioUpgrades()
+			upgrades.GasSubsidies = true
+			upgrades.TransactionBundles = true
+
+			chainState := NewMockChainStateForBundleEval(ctrl)
+			chainState.EXPECT().GetLatestHeader().Return(&EvmHeader{
+				Number:   big.NewInt(0),
+				BaseFee:  big.NewInt(1),
+				GasLimit: math.MaxInt64,
+			}).AnyTimes()
+			chainState.EXPECT().GetCurrentChainConfig().Return(&params.ChainConfig{
+				ChainID:            big.NewInt(1),
+				LondonBlock:        new(big.Int),
+				MergeNetsplitBlock: new(big.Int),
+				ShanghaiTime:       new(uint64),
+				CancunTime:         new(uint64),
+			}).AnyTimes()
+			chainState.EXPECT().GetCurrentNetworkRules().Return(opera.Rules{
+				NetworkID: 1,
+				Upgrades:  upgrades,
+			}).AnyTimes()
+
+			any := gomock.Any()
+			db := state.NewMockStateDB(ctrl)
+			db.EXPECT().HasBundleRecentlyBeenProcessed(any).AnyTimes()
+			db.EXPECT().AddProcessedBundle(any, any).AnyTimes()
+			db.EXPECT().SetTxContext(any, any).AnyTimes()
+			db.EXPECT().EndTransaction().AnyTimes()
+			db.EXPECT().InterTxSnapshot().AnyTimes()
+			db.EXPECT().RevertToInterTxSnapshot(any).AnyTimes()
+			db.EXPECT().Snapshot().AnyTimes()
+			db.EXPECT().RevertToSnapshot(any).AnyTimes()
+			db.EXPECT().GetNonce(crypto.PubkeyToAddress(outdatedKey.PublicKey)).Return(uint64(1)).AnyTimes()
+			db.EXPECT().GetNonce(any).AnyTimes()
+			db.EXPECT().AddBalance(any, any, any).AnyTimes()
+			db.EXPECT().SubBalance(any, any, any).AnyTimes()
+			db.EXPECT().Exist(any).Return(true).AnyTimes()
+			db.EXPECT().GetCodeHash(any).Return(types.EmptyCodeHash).AnyTimes()
+			db.EXPECT().GetState(any, any).AnyTimes()
+			db.EXPECT().SlotInAccessList(any, any).AnyTimes()
+			db.EXPECT().AddSlotToAccessList(any, any).AnyTimes()
+			db.EXPECT().GetRefund().AnyTimes()
+			db.EXPECT().AddRefund(any).AnyTimes()
+			db.EXPECT().SubRefund(any).AnyTimes()
+
+			// The registry must be queried, otherwise the trial-run failed
+			// before reaching the oversized value.
+			db.EXPECT().GetCode(registry.GetAddress()).Return(registry.GetCode()).MinTimes(1)
+
+			got := GetBundleState(chainState, db, envelope)
+			require.Equal(t, makePermanentlyBlockedState("bundle trial-run failed"), got)
 		})
 	}
 }

@@ -2131,6 +2131,81 @@ func Test_validateBundleTransactions_RejectsBundlesWithBareTransactionRoot(t *te
 	require.ErrorContains(t, err, "execution plan root must be a group")
 }
 
+func Test_validateBundleTransactions_RejectsBundlesWithStaticallyInvalidTransactions(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+	tooLarge := new(big.Int).Lsh(big.NewInt(1), 256)
+
+	invalidTxs := map[string]struct {
+		tx  types.TxData
+		err error
+	}{
+		"value too high": {
+			tx:  &types.AccessListTx{Nonce: 1, Value: tooLarge},
+			err: ErrValueTooHigh,
+		},
+		"fee cap too high": {
+			tx:  &types.DynamicFeeTx{Nonce: 1, GasFeeCap: tooLarge},
+			err: ErrFeeCapTooHigh,
+		},
+		"tip above fee cap": {
+			tx:  &types.DynamicFeeTx{Nonce: 1, GasFeeCap: big.NewInt(1), GasTipCap: big.NewInt(2)},
+			err: ErrTipAboveFeeCap,
+		},
+	}
+
+	bundles := map[string]func(valid, invalid bundle.BuilderStep) bundle.BuilderStep{
+		"only step": func(_, invalid bundle.BuilderStep) bundle.BuilderStep {
+			return bundle.AllOf(invalid)
+		},
+		"alternative to a valid transaction": func(valid, invalid bundle.BuilderStep) bundle.BuilderStep {
+			return bundle.OneOf(valid, invalid)
+		},
+		"tolerated": func(valid, invalid bundle.BuilderStep) bundle.BuilderStep {
+			return bundle.AllOf(valid, invalid.WithFlags(bundle.EF_TolerateInvalid))
+		},
+		"nested": func(valid, invalid bundle.BuilderStep) bundle.BuilderStep {
+			nested := bundle.NewBuilder().WithSigner(signer).OneOf(valid, invalid).Build()
+			return bundle.AllOf(bundle.Step(key, nested))
+		},
+		"nested twice": func(valid, invalid bundle.BuilderStep) bundle.BuilderStep {
+			inner := bundle.NewBuilder().WithSigner(signer).OneOf(valid, invalid).Build()
+			outer := bundle.NewBuilder().WithSigner(signer).AllOf(bundle.Step(key, inner)).Build()
+			return bundle.AllOf(bundle.Step(key, outer))
+		},
+	}
+
+	bundlesEnabled := NetworkRules{
+		brio:               true,
+		transactionBundles: true,
+	}
+
+	for txName, invalid := range invalidTxs {
+		for bundleName, makeBundle := range bundles {
+			t.Run(txName+"/"+bundleName, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				state := state.NewMockStateDB(ctrl)       // < no calls expected, rejected before
+				evaluator := NewMockBundleEvaluator(ctrl) // < no calls expected, rejected before
+
+				envelope := bundle.NewBuilder().
+					WithSigner(signer).
+					With(makeBundle(
+						bundle.Step(key, &types.AccessListTx{}),
+						bundle.Step(key, invalid.tx),
+					)).
+					Build()
+				_, _, err := bundle.ValidateEnvelope(signer, envelope)
+				require.NoError(t, err)
+
+				err = validateBundleTransactions(envelope, bundlesEnabled, nil, evaluator, state, signer)
+				require.ErrorIs(t, err, ErrBundleTransactionInvalid)
+				require.ErrorIs(t, err, invalid.err)
+			})
+		}
+	}
+}
+
 func Test_validateBundleTransactionsInternal_EvaluatesBundleUsingGetBundleState(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -2652,7 +2727,25 @@ func Test_isBundleOnlyOfProcessedBundles_RequiresAllApprovedPlansToBeProcessed(t
 	}
 }
 
-func Test_checkPlanRootsAreGroups(t *testing.T) {
+func Test_validateBundleForPool_RejectsStaticallyInvalidNestedEnvelope(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+
+	nested := bundle.NewBuilder().
+		WithSigner(signer).
+		SetEnvelopeGasPrice(new(big.Int).Lsh(big.NewInt(1), 256)).
+		AllOf(bundle.Step(key, &types.AccessListTx{})).
+		Build()
+	txBundle, _ := bundle.NewBuilder().
+		WithSigner(signer).
+		AllOf(bundle.Step(key, nested)).
+		BuildBundleAndPlan()
+
+	require.ErrorIs(t, validateBundleForPool(signer, txBundle), ErrFeeCapTooHigh)
+}
+
+func Test_validateBundleForPool_RejectsPlansWithBareTransactionRoot(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
 	signer := types.LatestSignerForChainID(big.NewInt(1))
@@ -2678,7 +2771,7 @@ func Test_checkPlanRootsAreGroups(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			txBundle, _ := bundle.NewBuilder().WithSigner(signer).With(test.root).BuildBundleAndPlan()
-			err := checkPlanRootsAreGroups(signer, txBundle)
+			err := validateBundleForPool(signer, txBundle)
 			if test.valid {
 				require.NoError(t, err)
 			} else {
