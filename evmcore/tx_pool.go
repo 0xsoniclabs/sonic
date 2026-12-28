@@ -1074,6 +1074,16 @@ func (pool *TxPool) AddRemote(tx *types.Transaction) error {
 	return errs[0]
 }
 
+// lockAndAddTxs acquires the pool lock and attempts to queue a batch of transactions.
+// The lock is released even if processing a transaction panics. Transactions added
+// before the panic stay queued until the next head. This is not inlined in addTxs,
+// which may wait for a reorg needing the same lock.
+func (pool *TxPool) lockAndAddTxs(txs []*types.Transaction, local bool) ([]error, *accountSet) {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	return pool.addTxsLocked(txs, local)
+}
+
 // addTxs attempts to queue a batch of transactions if they are valid.
 func (pool *TxPool) addTxs(txs []*types.Transaction, local, sync bool) []error {
 	arrivedAt := time.Now()
@@ -1105,9 +1115,7 @@ func (pool *TxPool) addTxs(txs []*types.Transaction, local, sync bool) []error {
 	}
 
 	// Process all the new transaction and merge any errors into the original slice
-	pool.mu.Lock()
-	newErrs, dirtyAddrs := pool.addTxsLocked(news, local)
-	pool.mu.Unlock()
+	newErrs, dirtyAddrs := pool.lockAndAddTxs(news, local)
 
 	// memorize tx time of validated transactions
 	for i, tx := range news {
