@@ -1474,6 +1474,23 @@ func TestCreateChooseFundInput_FeeOverflow_ReturnsError(t *testing.T) {
 	require.NoError(err)
 }
 
+func TestCreateChooseFundInput_ValueOverflow_ReturnsError(t *testing.T) {
+	require := require.New(t)
+
+	tooHighValue := new(big.Int).Lsh(big.NewInt(1), 256) // 2^256
+	tx := types.NewTx(&types.LegacyTx{Value: tooHighValue})
+	_, err := createChooseFundInput(common.Address{}, tx, common.Big0)
+	require.ErrorContains(err, "value does not fit into 32 bytes")
+
+	tx = types.NewTx(&types.LegacyTx{Value: big.NewInt(-1)})
+	_, err = createChooseFundInput(common.Address{}, tx, common.Big0)
+	require.ErrorContains(err, "value does not fit into 32 bytes")
+
+	tx = types.NewTx(&types.LegacyTx{Value: new(big.Int).Sub(tooHighValue, big.NewInt(1))})
+	_, err = createChooseFundInput(common.Address{}, tx, common.Big0)
+	require.NoError(err)
+}
+
 func TestCreateChooseFundInput_TransactionWithoutReceiver_ProducesAZeroedReceiver(t *testing.T) {
 	require := require.New(t)
 
