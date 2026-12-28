@@ -38,6 +38,7 @@ import (
 	"github.com/0xsoniclabs/sonic/inter"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/utils"
+	"github.com/0xsoniclabs/sonic/utils/locks"
 	"github.com/0xsoniclabs/sonic/utils/txtime"
 )
 
@@ -183,9 +184,8 @@ func (em *Emitter) newTurnPolicy(upgrades opera.Upgrades) func(tx *txpool.LazyTr
 	if upgrades.SingleProposerBlockFormation {
 		return func(*txpool.LazyTransaction) bool { return true }
 	}
-	em.world.Lock()
-	offlineValidators := maps.Clone(em.offlineValidators)
-	em.world.Unlock()
+	var offlineValidators map[idx.ValidatorID]bool
+	locks.WithLock(em.world, func() { offlineValidators = maps.Clone(em.offlineValidators) })
 
 	return func(tx *txpool.LazyTransaction) bool {
 		resolvedTx := tx.Resolve()

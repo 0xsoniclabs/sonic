@@ -3593,3 +3593,44 @@ func TestSetCodeTransactions_InvalidAuthorityIsUntrackedOnRemove(t *testing.T) {
 	require.Empty(t, pool.all.auths, "authority index must be empty after the only tx is removed")
 	require.NoError(t, validateTxPoolInternals(pool))
 }
+
+func TestTxPool_AddingTransactions_ReleasesLockOnPanic(t *testing.T) {
+	pool, key := setupTxPool()
+	defer pool.Stop()
+	otherKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), big.NewInt(params.Ether))
+	testAddBalance(pool, crypto.PubkeyToAddress(otherKey.PublicKey), big.NewInt(params.Ether))
+	added := transaction(0, 100_000, key)
+	panicking := transaction(0, 100_000, otherKey)
+
+	pool.mu.Lock()
+	factory := pool.subsidiesCheckerFactory
+	calls := 0
+	pool.subsidiesCheckerFactory = func(
+		rules opera.Rules, chain StateReader, state state.StateDB, signer types.Signer,
+	) utils.TransactionCheckFunc {
+		calls++
+		if calls == 2 {
+			panic("validation failed")
+		}
+		return factory(rules, chain, state, signer)
+	}
+	pool.mu.Unlock()
+
+	require.PanicsWithValue(t, "validation failed", func() {
+		pool.AddRemotes([]*types.Transaction{added, panicking})
+	})
+
+	require.True(t, pool.mu.TryLock())
+	pool.mu.Unlock()
+
+	require.NoError(t, pool.addRemoteSync(panicking))
+	require.NoError(t, validateTxPoolInternals(pool))
+
+	// The transaction added before the panic is promoted with the next head.
+	<-pool.requestReset(nil, nil)
+	require.Equal(t, []TxStatus{TxStatusPending, TxStatusPending},
+		pool.Status([]common.Hash{added.Hash(), panicking.Hash()}))
+	require.NoError(t, validateTxPoolInternals(pool))
+}

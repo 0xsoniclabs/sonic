@@ -42,6 +42,7 @@ import (
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/utils"
+	"github.com/0xsoniclabs/sonic/utils/locks"
 	"github.com/0xsoniclabs/sonic/utils/txtime"
 )
 
@@ -488,10 +489,11 @@ func (pool *TxPool) loop() {
 
 		// Handle stats reporting ticks
 		case <-report.C:
-			pool.mu.RLock()
-			pending, queued := pool.stats()
-			stales := pool.priced.stales
-			pool.mu.RUnlock()
+			var pending, queued, stales int
+			locks.WithLock(pool.mu.RLocker(), func() {
+				pending, queued = pool.stats()
+				stales = pool.priced.stales
+			})
 
 			if pending != prevPending || queued != prevQueued || stales != prevStales {
 				log.Debug("Transaction pool status report", "executable", pending, "queued", queued, "stales", stales)
@@ -500,32 +502,32 @@ func (pool *TxPool) loop() {
 
 		// Handle inactive account transaction eviction
 		case <-evict.C:
-			pool.mu.Lock()
-			for addr := range pool.queue {
-				// Skip local transactions from the eviction mechanism
-				if pool.locals.contains(addr) {
-					continue
-				}
-				// Any non-locals old enough should be removed
-				if time.Since(pool.beats[addr]) > pool.config.Lifetime {
-					list := pool.queue[addr].Flatten()
-					for _, tx := range list {
-						pool.removeTx(tx.Hash(), true)
+			locks.WithLock(&pool.mu, func() {
+				for addr := range pool.queue {
+					// Skip local transactions from the eviction mechanism
+					if pool.locals.contains(addr) {
+						continue
 					}
-					queuedEvictionMeter.Mark(int64(len(list)))
+					// Any non-locals old enough should be removed
+					if time.Since(pool.beats[addr]) > pool.config.Lifetime {
+						list := pool.queue[addr].Flatten()
+						for _, tx := range list {
+							pool.removeTx(tx.Hash(), true)
+						}
+						queuedEvictionMeter.Mark(int64(len(list)))
+					}
 				}
-			}
-			pool.evictStaleBundleOnlyTransactions()
-			pool.mu.Unlock()
+				pool.evictStaleBundleOnlyTransactions()
+			})
 
 		// Handle local transaction journal rotation
 		case <-journal.C:
 			if pool.journal != nil {
-				pool.mu.Lock()
-				if err := pool.journal.rotate(pool.local()); err != nil {
-					log.Warn("Failed to rotate local tx journal", "err", err)
-				}
-				pool.mu.Unlock()
+				locks.WithLock(&pool.mu, func() {
+					if err := pool.journal.rotate(pool.local()); err != nil {
+						log.Warn("Failed to rotate local tx journal", "err", err)
+					}
+				})
 			}
 		}
 	}
@@ -1122,9 +1124,11 @@ func (pool *TxPool) addTxs(txs []*types.Transaction, local, sync bool) []error {
 	}
 
 	// Process all the new transaction and merge any errors into the original slice
-	pool.mu.Lock()
-	newErrs, dirtyAddrs := pool.addTxsLocked(news, local)
-	pool.mu.Unlock()
+	var (
+		newErrs    []error
+		dirtyAddrs *accountSet
+	)
+	locks.WithLock(&pool.mu, func() { newErrs, dirtyAddrs = pool.addTxsLocked(news, local) })
 
 	// memorize tx time of validated transactions
 	for i, tx := range news {
@@ -1175,15 +1179,15 @@ func (pool *TxPool) Status(hashes []common.Hash) []TxStatus {
 			continue
 		}
 		from, _ := types.Sender(pool.signer, tx) // already validated
-		pool.mu.RLock()
-		if txList := pool.pending[from]; txList != nil && txList.txs.items[tx.Nonce()] != nil {
-			status[i] = TxStatusPending
-		} else if txList := pool.queue[from]; txList != nil && txList.txs.items[tx.Nonce()] != nil {
-			status[i] = TxStatusQueued
-		}
-		// implicit else: the tx may have been included into a block between
-		// checking pool.Get and obtaining the lock. In that case, TxStatusUnknown is correct
-		pool.mu.RUnlock()
+		locks.WithLock(pool.mu.RLocker(), func() {
+			if txList := pool.pending[from]; txList != nil && txList.txs.items[tx.Nonce()] != nil {
+				status[i] = TxStatusPending
+			} else if txList := pool.queue[from]; txList != nil && txList.txs.items[tx.Nonce()] != nil {
+				status[i] = TxStatusQueued
+			}
+			// implicit else: the tx may have been included into a block between
+			// checking pool.Get and obtaining the lock. In that case, TxStatusUnknown is correct
+		})
 	}
 	return status
 }
@@ -1419,56 +1423,59 @@ func (pool *TxPool) runReorg(done chan struct{}, reset *txpoolResetRequest, dirt
 		// the flatten operation can be avoided.
 		promoteAddrs = dirtyAccounts.flatten()
 	}
-	pool.mu.Lock()
-	if reset != nil {
-		// Reset from the old head to the new, rescheduling any reorged transactions
-		pool.reset(reset.oldHead, reset.newHead)
+	var (
+		promoted []*types.Transaction
+		frozen   map[common.Address]struct{}
+	)
+	locks.WithLock(&pool.mu, func() {
+		if reset != nil {
+			// Reset from the old head to the new, rescheduling any reorged transactions
+			pool.reset(reset.oldHead, reset.newHead)
 
-		// Nonces were reset, discard any events that became stale
-		for addr := range events {
-			events[addr].Forward(pool.pendingNonces.get(addr))
-			if events[addr].Len() == 0 {
-				delete(events, addr)
+			// Nonces were reset, discard any events that became stale
+			for addr := range events {
+				events[addr].Forward(pool.pendingNonces.get(addr))
+				if events[addr].Len() == 0 {
+					delete(events, addr)
+				}
+			}
+			// Reset needs promote for all addresses
+			promoteAddrs = make([]common.Address, 0, len(pool.queue))
+			for addr := range pool.queue {
+				promoteAddrs = append(promoteAddrs, addr)
 			}
 		}
-		// Reset needs promote for all addresses
-		promoteAddrs = make([]common.Address, 0, len(pool.queue))
-		for addr := range pool.queue {
-			promoteAddrs = append(promoteAddrs, addr)
-		}
-	}
-	// Check for pending transactions for every account that sent new ones
-	promoted := pool.promoteExecutables(promoteAddrs)
+		// Check for pending transactions for every account that sent new ones
+		promoted = pool.promoteExecutables(promoteAddrs)
 
-	// If a new block appeared, validate the pool of pending transactions. This will
-	// remove any transaction that has been included in the block or was invalidated
-	// because of another transaction (e.g. higher gas price).
-	var frozen map[common.Address]struct{}
-	if reset != nil {
-		pool.demoteUnexecutables()
-		frozen = pool.dropFrozenSenders()
-		if baseFee := pool.chain.CurrentBaseFee(); baseFee != nil {
-			// Sonic-specific base fee
-			pool.priced.SetBaseFee(baseFee)
-		} else {
-			// for tests only
-			if reset.newHead != nil && pool.chainconfig.IsLondon(new(big.Int).Add(reset.newHead.Number, big.NewInt(1))) {
-				pendingBaseFee := eip1559.CalcBaseFee(pool.chainconfig, reset.newHead.EthHeader())
-				pool.priced.SetBaseFee(pendingBaseFee)
+		// If a new block appeared, validate the pool of pending transactions. This will
+		// remove any transaction that has been included in the block or was invalidated
+		// because of another transaction (e.g. higher gas price).
+		if reset != nil {
+			pool.demoteUnexecutables()
+			frozen = pool.dropFrozenSenders()
+			if baseFee := pool.chain.CurrentBaseFee(); baseFee != nil {
+				// Sonic-specific base fee
+				pool.priced.SetBaseFee(baseFee)
+			} else {
+				// for tests only
+				if reset.newHead != nil && pool.chainconfig.IsLondon(new(big.Int).Add(reset.newHead.Number, big.NewInt(1))) {
+					pendingBaseFee := eip1559.CalcBaseFee(pool.chainconfig, reset.newHead.EthHeader())
+					pool.priced.SetBaseFee(pendingBaseFee)
+				}
 			}
 		}
-	}
-	// Ensure pool.queue and pool.pending sizes stay within the configured limits.
-	pool.truncatePending()
-	pool.truncateQueue()
-	pool.updateUsedGauges()
+		// Ensure pool.queue and pool.pending sizes stay within the configured limits.
+		pool.truncatePending()
+		pool.truncateQueue()
+		pool.updateUsedGauges()
 
-	// Update all accounts to the latest known pending nonce
-	for addr, list := range pool.pending {
-		highestPending := list.LastElement()
-		pool.pendingNonces.set(addr, highestPending.Nonce()+1)
-	}
-	pool.mu.Unlock()
+		// Update all accounts to the latest known pending nonce
+		for addr, list := range pool.pending {
+			highestPending := list.LastElement()
+			pool.pendingNonces.set(addr, highestPending.Nonce()+1)
+		}
+	})
 
 	// Notify subsystems for newly added transactions
 	for _, tx := range promoted {
