@@ -434,6 +434,9 @@ func createChooseFundInput(
 	if fee.BitLen() > 256 {
 		return nil, fmt.Errorf("fee does not fit into 32 bytes")
 	}
+	if value := tx.Value(); value.Sign() < 0 || value.BitLen() > 256 {
+		return nil, fmt.Errorf("value does not fit into 32 bytes")
+	}
 
 	to := common.Address{}
 	if tx.To() != nil {
