@@ -186,5 +186,5 @@ func TestGasFeeOverflow_TransactionWithFeeOverflowInBundleIsRejectedByThePool(t 
 	// TxPool, with a proper error message.
 	_, err := net.Send(envelope)
 	require.Error(t, err)
-	require.ErrorContains(t, err, "trial-run failed")
+	require.ErrorContains(t, err, "max fee per gas higher than 2^256-1")
 }

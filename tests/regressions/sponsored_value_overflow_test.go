@@ -19,7 +19,6 @@ package regressions
 import (
 	"math/big"
 	"testing"
-	"time"
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/opera"
@@ -33,67 +32,43 @@ import (
 // The tests in this file check that sponsorship requests with a value exceeding
 // 256 bits are rejected by the transaction pool and skipped by block processing.
 
-func TestSponsoredValueOverflow_BundleIsRejectedAndPoolStaysResponsive(t *testing.T) {
-	net := startSponsoringNet(t, getBundleUpgrades(), 1)
+func TestSponsoredValueOverflow_BundlesAreRejectedAndPoolStaysResponsive(t *testing.T) {
+	net := startSponsoringNet(t, getBundleUpgrades())
 	client, err := net.GetClient()
 	require.NoError(t, err)
 	defer client.Close()
 
-	block, err := client.BlockNumber(t.Context())
-	require.NoError(t, err)
-	envelope := bundle.NewBuilder().
-		WithSigner(types.LatestSignerForChainID(net.GetChainId())).
-		SetEarliest(block).
-		AllOf(bundle.Step(tests.NewAccount().PrivateKey, oversizedRequest(net))).
-		Build()
+	for name, makeBundle := range map[string]func(valid, oversized bundle.BuilderStep) bundle.BuilderStep{
+		"only transaction": func(_, oversized bundle.BuilderStep) bundle.BuilderStep {
+			return bundle.AllOf(oversized)
+		},
+		"hidden behind a valid transaction": func(valid, oversized bundle.BuilderStep) bundle.BuilderStep {
+			return bundle.OneOf(valid, oversized)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			account := tests.MakeAccountWithBalance(t, net, big.NewInt(1e18))
+			block, err := client.BlockNumber(t.Context())
+			require.NoError(t, err)
+			valid := tests.SetTransactionDefaults(t, net, &types.AccessListTx{To: &common.Address{0x42}}, account)
+			valid.Gas = 50_000
+			envelope := bundle.NewBuilder().
+				WithSigner(types.LatestSignerForChainID(net.GetChainId())).
+				SetEarliest(block).
+				With(makeBundle(
+					bundle.Step(account.PrivateKey, valid),
+					bundle.Step(tests.NewAccount().PrivateKey, oversizedRequest(net)),
+				)).
+				Build()
 
-	err = client.SendTransaction(t.Context(), envelope)
-	require.ErrorContains(t, err, "bundle is not executable")
+			err = client.SendTransaction(t.Context(), envelope)
+			require.ErrorContains(t, err, "invalid bundle transaction")
 
-	// The pool must still accept and process transactions.
-	_, err = net.EndowAccount(common.Address{0x42}, big.NewInt(1))
-	require.NoError(t, err)
-}
-
-func TestSponsoredValueOverflow_PoolSurvivesReEvaluationOfBundle(t *testing.T) {
-	net := startSponsoringNet(t, getBundleUpgrades(), 2)
-	client, err := net.GetClient()
-	require.NoError(t, err)
-	defer client.Close()
-	peer, err := net.GetClientConnectedToNode(1)
-	require.NoError(t, err)
-	defer peer.Close()
-
-	account := tests.MakeAccountWithBalance(t, net, big.NewInt(1e18))
-	block, err := client.BlockNumber(t.Context())
-	require.NoError(t, err)
-	valid := tests.SetTransactionDefaults(t, net, &types.AccessListTx{To: &common.Address{0x42}}, account)
-	valid.Gas = 50_000
-	envelope := bundle.NewBuilder().
-		WithSigner(types.LatestSignerForChainID(net.GetChainId())).
-		SetEarliest(block).
-		OneOf(
-			bundle.Step(account.PrivateKey, valid),
-			bundle.Step(tests.NewAccount().PrivateKey, oversizedRequest(net)),
-		).
-		Build()
-	require.NoError(t, client.SendTransaction(t.Context(), envelope))
-
-	// The bundle is gossiped to the pool of the other node.
-	require.Eventually(t, func() bool {
-		_, pending, err := peer.TransactionByHash(t.Context(), envelope.Hash())
-		return err == nil && pending
-	}, 10*time.Second, 50*time.Millisecond)
-
-	// Consuming the nonce of the first step makes the pool evaluate the second.
-	plain := tests.CreateTransaction(t, net, &types.LegacyTx{To: &common.Address{0x42}}, account)
-	receipt, err := net.Run(plain)
-	require.NoError(t, err)
-	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
-
-	net.AdvanceEpoch(t, 1)
-	_, err = net.EndowAccount(common.Address{0x42}, big.NewInt(1))
-	require.NoError(t, err)
+			// The pool must still accept and process transactions.
+			_, err = net.EndowAccount(common.Address{0x42}, big.NewInt(1))
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestSponsoredValueOverflow_BlockProcessorSkipsTransaction(t *testing.T) {
@@ -102,7 +77,7 @@ func TestSponsoredValueOverflow_BlockProcessorSkipsTransaction(t *testing.T) {
 		"brio":    opera.GetBrioUpgrades(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			net := startSponsoringNet(t, upgrades, 1)
+			net := startSponsoringNet(t, upgrades)
 			client, err := net.GetClient()
 			require.NoError(t, err)
 			defer client.Close()
@@ -132,12 +107,9 @@ func getBundleUpgrades() opera.Upgrades {
 	return upgrades
 }
 
-func startSponsoringNet(t *testing.T, upgrades opera.Upgrades, numNodes int) *tests.IntegrationTestNet {
+func startSponsoringNet(t *testing.T, upgrades opera.Upgrades) *tests.IntegrationTestNet {
 	upgrades.GasSubsidies = true
-	return tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{
-		Upgrades: &upgrades,
-		NumNodes: numNodes,
-	})
+	return tests.StartIntegrationTestNet(t, tests.IntegrationTestNetOptions{Upgrades: &upgrades})
 }
 
 func oversizedRequest(net *tests.IntegrationTestNet) *types.AccessListTx {
