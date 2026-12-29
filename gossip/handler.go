@@ -64,6 +64,11 @@ const (
 	softLimitItems        = 250                // Target maximum number of events or transactions to request/response
 	hardLimitItems        = softLimitItems * 4 // Maximum number of events or transactions to request/response
 
+	// maxEnodeLength is the maximum accepted length of an encoded node. The
+	// longest valid forms are a node URL with a DNS name (411 bytes) and
+	// a base64-encoded node record (404 bytes).
+	maxEnodeLength = 512
+
 	// txChanSize is the size of channel listening to NewTxsNotify.
 	// The number is referenced from the size of tx pool.
 	txChanSize = 4096
@@ -987,6 +992,11 @@ func (h *handler) handleMsg(p *peer) (err error) {
 
 		reportedPeers := []*enode.Node{}
 		for _, info := range infos.Peers {
+			// Oversized entries are skipped without punishing the sender, which
+			// may only be passing on what it got from another peer.
+			if len(info.Enode) > maxEnodeLength {
+				continue
+			}
 			var enode enode.Node
 			if err := enode.UnmarshalText([]byte(info.Enode)); err == nil {
 				reportedPeers = append(reportedPeers, &enode)
@@ -1012,6 +1022,11 @@ func (h *handler) handleMsg(p *peer) (err error) {
 		var encoded string
 		if err := msg.Decode(&encoded); err != nil {
 			return errResp(ErrDecode, "%v: %v", msg, err)
+		}
+		// The enode is passed on to other peers in PeerInfosMsg, so its size has
+		// to be limited to keep that message acceptable for them.
+		if len(encoded) > maxEnodeLength {
+			return errResp(ErrMsgTooLarge, "enode of %d bytes", len(encoded))
 		}
 		var enode enode.Node
 		if err := enode.UnmarshalText([]byte(encoded)); err != nil {

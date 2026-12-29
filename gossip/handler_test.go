@@ -19,6 +19,8 @@ package gossip
 import (
 	"bytes"
 	"io"
+	"net"
+	"strings"
 	"sync"
 	"testing"
 
@@ -26,16 +28,21 @@ import (
 	"github.com/0xsoniclabs/sonic/eventcheck/gaspowercheck"
 	"github.com/0xsoniclabs/sonic/eventcheck/parentscheck"
 	"github.com/0xsoniclabs/sonic/eventcheck/proposalcheck"
+	"github.com/0xsoniclabs/sonic/gossip/topology"
 	"github.com/0xsoniclabs/sonic/inter"
 	parentscheckbase "github.com/Fantom-foundation/lachesis-base/eventcheck/parentscheck"
 	"github.com/Fantom-foundation/lachesis-base/hash"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/Fantom-foundation/lachesis-base/inter/pos"
 	"github.com/Fantom-foundation/lachesis-base/utils/cachescale"
+	"github.com/Fantom-foundation/lachesis-base/utils/datasemaphore"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/forkid"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/discover/discfilter"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -175,6 +182,110 @@ func TestHandleMsgEventsStreamResponse(t *testing.T) {
 		err := sendChunk(dagChunk{SessionID: 1, Done: true, IDs: hash.Events{hash.Event{}}})
 		require.NoError(t, err)
 	})
+}
+
+func TestHandleMsg_EndPointUpdate_LimitsEnodeSize(t *testing.T) {
+	h, err := makeFuzzedHandler(t)
+	require.NoError(t, err)
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	sendEndPoint := func(enode string) (*peer, error) {
+		p := newPeerWithMessage(t, EndPointUpdateMsg, enode)
+		return p, h.handleMsg(p)
+	}
+
+	t.Run("record of a real node is accepted", func(t *testing.T) {
+		// Build the record the same way as the P2P server of a running node,
+		// reachable over both IPv4 and IPv6, and with further entries in common
+		// use on Ethereum networks, to get a long but realistic record.
+		db, err := enode.OpenDB("")
+		require.NoError(t, err)
+		defer db.Close()
+		local := enode.NewLocalNode(db, key)
+		local.SetStaticIP(net.ParseIP("203.0.113.10"))
+		local.SetStaticIP(net.ParseIP("2001:db8::10"))
+		local.SetFallbackUDP(5050)
+		local.Set(enr.TCP(5050))
+		local.Set(enr.TCP6(5050))
+		local.Set(enr.UDP6(5050))
+		forkID := forkid.ID{Hash: [4]byte{1, 2, 3, 4}, Next: 1_800_000_000}
+		local.Set(enrEntry{ForkID: forkID})
+		local.Set(enr.WithEntry("eth", []forkid.ID{forkID}))
+		local.Set(enr.WithEntry("snap", []string{}))
+		local.Set(enr.WithEntry("client", []string{"Sonic", "v2.2.10"})) // EIP-7636
+		node := local.Node()
+
+		p, err := sendEndPoint(node.String())
+		require.NoError(t, err)
+		info := p.endPoint.Load()
+		require.NotNil(t, info)
+		require.Equal(t, node.String(), info.enode.String())
+	})
+
+	t.Run("size limit is exact", func(t *testing.T) {
+		node := enode.NewV4(&key.PublicKey, nil, 5050, 5050)
+		limit := 512 // not maxEnodeLength, so that changing it fails this test
+		overhead := len(node.WithHostname("a").String()) - 1
+
+		p, err := sendEndPoint(node.WithHostname(strings.Repeat("a", limit-overhead)).String())
+		require.NoError(t, err)
+		require.NotNil(t, p.endPoint.Load())
+
+		p, err = sendEndPoint(node.WithHostname(strings.Repeat("a", limit-overhead+1)).String())
+		require.ErrorContains(t, err, errorToString[ErrMsgTooLarge])
+		require.Nil(t, p.endPoint.Load())
+	})
+}
+
+func TestHandleMsg_PeerInfos_SkipsOversizedEnodes(t *testing.T) {
+	// The handler is not started, as its loops would race for the advisor.
+	config := DefaultConfig(cachescale.Identity)
+	advisor := &recordingAdvisor{}
+	h := &handler{
+		config:            config,
+		msgSemaphore:      datasemaphore.New(config.Protocol.MsgsSemaphoreLimit, nil),
+		connectionAdvisor: advisor,
+	}
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	node := enode.NewV4(&key.PublicKey, nil, 5050, 5050)
+	limit := 512 // not maxEnodeLength, so that changing it fails this test
+	overhead := len(node.WithHostname("a").String()) - 1
+	longest := node.WithHostname(strings.Repeat("a", limit-overhead)).String()
+	tooLong := node.WithHostname(strings.Repeat("a", limit-overhead+1)).String()
+
+	p := newPeerWithMessage(t, PeerInfosMsg, peerInfoMsg{
+		Peers: []peerInfo{{Enode: tooLong}, {Enode: longest}},
+	})
+	require.NoError(t, h.handleMsg(p))
+	require.Len(t, advisor.reported, 1)
+	require.Equal(t, longest, advisor.reported[0].String())
+}
+
+// newPeerWithMessage creates a peer from which the given message can be read.
+func newPeerWithMessage(t *testing.T, code uint64, payload any) *peer {
+	t.Helper()
+	encoded, err := rlp.EncodeToBytes(payload)
+	require.NoError(t, err)
+	rw := &fuzzMsgReadWriter{&p2p.Msg{
+		Code:    code,
+		Size:    uint32(len(encoded)),
+		Payload: bytes.NewReader(encoded),
+	}}
+	return newPeer(_Sonic_65, p2p.NewPeer(randomID(), "test-peer", []p2p.Cap{}), rw,
+		DefaultPeerCacheConfig(cachescale.Identity))
+}
+
+// recordingAdvisor keeps the last list of peers reported to it.
+type recordingAdvisor struct {
+	topology.ConnectionAdvisor
+	reported []*enode.Node
+}
+
+func (a *recordingAdvisor) UpdatePeers(_ enode.ID, peers []*enode.Node) {
+	a.reported = peers
 }
 
 // TestHandlePanicRecovery verifies that a panic anywhere inside handle()'s
