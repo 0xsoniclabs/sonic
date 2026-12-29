@@ -17,6 +17,7 @@
 package gossip
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +53,7 @@ import (
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/Fantom-foundation/lachesis-base/utils/datasemaphore"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/mclock"
 	"github.com/ethereum/go-ethereum/core/types"
 	notify "github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/log"
@@ -421,6 +424,10 @@ func (h *handler) unregisterPeer(id string) {
 	if err := h.peers.UnregisterPeer(id); err != nil {
 		log.Error("Peer removal failed", "peer", id, "err", err)
 	}
+
+	// Discard the peer's report, but keep the peer known to the advisor, so that
+	// a dropped peer is not immediately suggested as a new one.
+	h.connectionAdvisor.UpdatePeers(peer.ID(), nil)
 }
 
 func (h *handler) Start(maxPeers int) {
@@ -1031,6 +1038,9 @@ func (h *handler) handleMsg(p *peer) (err error) {
 		var enode enode.Node
 		if err := enode.UnmarshalText([]byte(encoded)); err != nil {
 			h.Log.Warn("Failed to unmarshal enode", "enode", encoded, "err", err)
+		} else if enode.ID() != p.ID() {
+			// Passing it on would report a peer that this node may not be connected to.
+			h.Log.Debug("Ignoring end-point of another node", "peer", p.ID(), "announced", enode.ID())
 		} else {
 			p.endPoint.Store(&peerEndPointInfo{
 				enode:     enode,
@@ -1266,7 +1276,7 @@ func (h *handler) peerInfoCollectionLoop(stop <-chan struct{}) {
 
 			// Drop a redundant connection if there are too many connections.
 			if suggestion != nil && len(peers) >= h.maxPeers-1 {
-				redundant := h.connectionAdvisor.GetRedundantPeerSuggestion()
+				redundant := h.connectionAdvisor.GetRedundantPeerSuggestion(protectedPeers(peers, h.maxPeers)...)
 				if redundant != nil {
 					for _, peer := range peers {
 						if peer.Node().ID() == *redundant {
@@ -1281,6 +1291,31 @@ func (h *handler) peerInfoCollectionLoop(stop <-chan struct{}) {
 			return
 		}
 	}
+}
+
+// protectedPeers returns the peers that must not be dropped based on unverified
+// reports of other peers: trusted peers, static peers dialed by this node, and the
+// longest connected others, up to 10% of maxPeers but at least one.
+func protectedPeers(peers []*peer, maxPeers int) []enode.ID {
+	// Lifetimes grow while sorting, so each one is read only once.
+	lifetimes := make(map[*peer]mclock.AbsTime, len(peers))
+	for _, peer := range peers {
+		lifetimes[peer] = peer.Lifetime()
+	}
+	longestFirst := slices.SortedFunc(slices.Values(peers), func(a, b *peer) int {
+		return cmp.Compare(lifetimes[b], lifetimes[a])
+	})
+	var protected []enode.ID
+	longestConnected := max(1, maxPeers/10)
+	for _, peer := range longestFirst {
+		if peer.Trusted() || peer.StaticDialed() {
+			protected = append(protected, peer.ID())
+		} else if longestConnected > 0 {
+			longestConnected--
+			protected = append(protected, peer.ID())
+		}
+	}
+	return protected
 }
 
 // NodeInfo represents a short summary of the sub-protocol metadata
