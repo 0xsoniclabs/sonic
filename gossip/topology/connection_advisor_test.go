@@ -20,6 +20,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestConnectionAdvisor_SuggestToConnectToPeerOfPeer(t *testing.T) {
@@ -55,6 +57,29 @@ func TestConnectionAdvisor_SuggestToRemoveRedundantConnection(t *testing.T) {
 	if want, got := 3, advisor.GetRedundantPeerSuggestion(); got == nil || want != *got {
 		t.Fatalf("unexpected suggestion: want=%d got=%v", want, got)
 	}
+}
+
+func TestConnectionAdvisor_RedundantPeerSuggestionCountsDuplicatesOnce(t *testing.T) {
+	// Peer 3 is reported by two peers, peer 2 by one peer multiple times.
+	advisor := newAdvisor(1)
+	advisor.UpdatePeers(2, []int{3})
+	advisor.UpdatePeers(3, nil)
+	advisor.UpdatePeers(4, []int{2, 2, 2, 3})
+	got := advisor.GetRedundantPeerSuggestion()
+	require.NotNil(t, got)
+	require.Equal(t, 3, *got)
+}
+
+func TestConnectionAdvisor_RedundantPeerSuggestionSkipsProtectedPeers(t *testing.T) {
+	// Peer 3 is reported by two peers, peer 2 by one.
+	advisor := newAdvisor(1)
+	advisor.UpdatePeers(2, []int{3})
+	advisor.UpdatePeers(3, nil)
+	advisor.UpdatePeers(4, []int{2, 3})
+	got := advisor.GetRedundantPeerSuggestion(3)
+	require.NotNil(t, got)
+	require.Equal(t, 2, *got)
+	require.Nil(t, advisor.GetRedundantPeerSuggestion(2, 3))
 }
 
 func TestConnectionAdvisor_DoesNotSuggestToRemovePeerIfNoneIsRedundant(t *testing.T) {

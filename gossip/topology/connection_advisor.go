@@ -32,13 +32,15 @@ type ConnectionAdvisor interface {
 	GetNewPeerSuggestion() *enode.Node
 
 	// GetRedundantPeerSuggestion returns the ID of a peer that should be
-	// disconnected in favor of another peer if needed.
-	GetRedundantPeerSuggestion() *enode.ID
+	// disconnected in favor of another peer if needed. The given protected peers
+	// are never suggested.
+	GetRedundantPeerSuggestion(protected ...enode.ID) *enode.ID
 
 	// UpdatePeers updates information about the peers connected to a given peer.
 	// This information is used to obtain an overview on the local node's
 	// neighborhood from which decisions changes in the peer set can be made.
-	// The provided peer is assumed to be a peer of the local node.
+	// The provided peer is assumed to be a current or just disconnected peer of the
+	// local node.
 	UpdatePeers(peer enode.ID, peers []*enode.Node)
 }
 
@@ -100,13 +102,13 @@ func (c *connectionAdvisor[I, T]) GetNewPeerSuggestion() T {
 			delete(c.neighborhood, peer)
 			continue
 		}
-		for _, peer := range entry.peers {
-			peerId := c.getId(peer)
-			if peerId == c.localId {
+		for _, peerOfPeer := range entry.peers {
+			peerOfPeerId := c.getId(peerOfPeer)
+			if peerOfPeerId == c.localId {
 				continue
 			}
-			if _, found := c.neighborhood[peerId]; !found {
-				return peer
+			if _, found := c.neighborhood[peerOfPeerId]; !found {
+				return peerOfPeer
 			}
 		}
 	}
@@ -115,12 +117,13 @@ func (c *connectionAdvisor[I, T]) GetNewPeerSuggestion() T {
 	return zero
 }
 
-func (c *connectionAdvisor[I, T]) GetRedundantPeerSuggestion() *I {
+func (c *connectionAdvisor[I, T]) GetRedundantPeerSuggestion(protected ...I) *I {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	// Count the number of indirect connections to all peers and
 	// recommend the one that has the most indirect connections.
+	// Each reporting peer contributes at most one connection per peer.
 	count := map[I]int{}
 	now := time.Now()
 	for peer, entry := range c.neighborhood {
@@ -128,14 +131,19 @@ func (c *connectionAdvisor[I, T]) GetRedundantPeerSuggestion() *I {
 			delete(c.neighborhood, peer)
 			continue
 		}
-		for _, peer := range entry.peers {
-			peerId := c.getId(peer)
-			if _, found := c.neighborhood[peerId]; found {
-				count[peerId]++
+		seen := map[I]bool{}
+		for _, peerOfPeer := range entry.peers {
+			peerOfPeerId := c.getId(peerOfPeer)
+			if _, found := c.neighborhood[peerOfPeerId]; found && !seen[peerOfPeerId] {
+				seen[peerOfPeerId] = true
+				count[peerOfPeerId]++
 			}
 		}
 	}
 	delete(count, c.localId)
+	for _, peer := range protected {
+		delete(count, peer)
+	}
 
 	var maxCount int
 	var maxPeer I
