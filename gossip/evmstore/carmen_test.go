@@ -27,6 +27,7 @@ import (
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -768,4 +769,24 @@ func TestCarmenStateDB_AddLog_ForwardsLogAndReportsAssignedIndexToCaller(t *test
 			require.Equal(&want, test.log)
 		})
 	}
+}
+
+func TestCarmenStateDB_SetCode_DoesNotRetainCallersBuffer(t *testing.T) {
+	require := require.New(t)
+	ctrl := gomock.NewController(t)
+	backend := carmen.NewMockStateDB(ctrl)
+
+	addr := common.Address{1}
+	var stored []byte
+	backend.EXPECT().GetCode(cc.Address(addr)).Return(nil)
+	backend.EXPECT().SetCode(cc.Address(addr), gomock.Any()).Do(
+		func(_ cc.Address, code []byte) { stored = code },
+	)
+
+	memory := []byte{1, 2, 3, 4}
+	state := CreateCarmenStateDb(backend, nil)
+	state.SetCode(addr, memory[:2], tracing.CodeChangeContractCreation)
+
+	memory[0] = 0xff
+	require.Equal([]byte{1, 2}, stored)
 }
