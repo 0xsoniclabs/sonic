@@ -96,6 +96,29 @@ const (
 	EndPointUpdateMsg = 13
 )
 
+const (
+	// maxSmallMsgSize leaves ample room for the largest valid message made of
+	// hashes or IDs, which has hardLimitItems entries of 33 bytes each.
+	maxSmallMsgSize = 64 * 1024
+	// maxPeerInfosMsgSize fits hardLimitItems enodes of up to 1 KiB each.
+	maxPeerInfosMsgSize = 1024 * 1024
+)
+
+// maxMsgSize returns the maximum accepted size of a message with the given code.
+// Handlers may wait for the sending peer while holding their share of the message
+// semaphore, so only messages carrying bulk data may be large.
+func maxMsgSize(code uint64) uint32 {
+	switch code {
+	case EvmTxsMsg, EventsMsg:
+		return protocolMaxMsgSize
+	case PeerInfosMsg:
+		return maxPeerInfosMsgSize
+	default:
+		// Includes EventsStreamResponse, since only event IDs are requested.
+		return maxSmallMsgSize
+	}
+}
+
 type errCode int
 
 const (

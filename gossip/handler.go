@@ -752,8 +752,12 @@ func (h *handler) handleMsg(p *peer) (err error) {
 	if err != nil {
 		return err
 	}
-	if msg.Size > protocolMaxMsgSize {
-		return errResp(ErrMsgTooLarge, "%v > %v", msg.Size, protocolMaxMsgSize)
+	if limit := maxMsgSize(msg.Code); msg.Size > limit {
+		// The sender may only be passing on oversized end-points of other peers.
+		if msg.Code == PeerInfosMsg && msg.Size <= protocolMaxMsgSize {
+			return msg.Discard()
+		}
+		return errResp(ErrMsgTooLarge, "code %v: %v > %v", msg.Code, msg.Size, limit)
 	}
 	defer caution.ExecuteAndReportError(&err, msg.Discard, "failed to discard message")
 
