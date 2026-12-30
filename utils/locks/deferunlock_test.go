@@ -143,9 +143,9 @@ func findUndeferredUnlocks(t *testing.T, packagePattern string) []string {
 
 // checkUnlocksAreDeferred reports every use of a lock or unlock method that is
 // not part of a lock directly followed by its deferred unlock. A TryLock must be
-// the condition of an if statement, and the unlock must directly follow on the
-// path where it succeeded. Deferred unlocks in loops are reported as well, since
-// they only run when the function returns.
+// the condition of an if statement whose body starts with the deferred unlock.
+// Deferred unlocks in loops are reported as well, since they only run when the
+// function returns.
 func checkUnlocksAreDeferred(files []*ast.File, info *types.Info, report func(ast.Node, string)) {
 	isUnlock := map[string]bool{}
 	for _, unlock := range unlockOf {
@@ -226,20 +226,14 @@ func statementsOf(node ast.Node) []ast.Stmt {
 	return nil
 }
 
-// lockedAfter returns the lock call that has succeeded after the statement,
-// which is either mu.Lock() or if !mu.TryLock() { return }.
+// lockedAfter returns the call if the statement is mu.Lock(). A mu.TryLock() is
+// not returned, since it may have failed.
 func lockedAfter(statement ast.Stmt) *ast.CallExpr {
-	switch statement := statement.(type) {
-	case *ast.ExprStmt:
+	if statement, ok := statement.(*ast.ExprStmt); ok {
 		if call := asCall(statement.X); call != nil {
 			if method, ok := call.Fun.(*ast.SelectorExpr); ok && !strings.HasPrefix(method.Sel.Name, "Try") {
 				return call
 			}
-		}
-	case *ast.IfStmt:
-		not, ok := statement.Cond.(*ast.UnaryExpr)
-		if ok && not.Op == token.NOT && statement.Else == nil && endsWithReturn(statement.Body.List) {
-			return asCall(not.X)
 		}
 	}
 	return nil
@@ -248,12 +242,4 @@ func lockedAfter(statement ast.Stmt) *ast.CallExpr {
 func asCall(expr ast.Expr) *ast.CallExpr {
 	call, _ := expr.(*ast.CallExpr)
 	return call
-}
-
-func endsWithReturn(statements []ast.Stmt) bool {
-	if len(statements) == 0 {
-		return false
-	}
-	_, ok := statements[len(statements)-1].(*ast.ReturnStmt)
-	return ok
 }

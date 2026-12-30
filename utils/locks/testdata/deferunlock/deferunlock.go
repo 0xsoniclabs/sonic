@@ -55,10 +55,9 @@ func deferred(s *state, locker sync.Locker, addr common.Address) {
 	if s.rw.TryLock() {
 		defer s.rw.Unlock()
 	}
-	if !s.rw.TryRLock() {
-		return
+	if s.rw.TryRLock() {
+		defer s.rw.RUnlock()
 	}
-	defer s.rw.RUnlock()
 	switch {
 	default:
 		s.mu.Lock()
@@ -123,15 +122,12 @@ func deferredWithoutTryLockSuccess(s *state) {
 	if s.mu.TryLock() { // want: not a lock directly followed by its deferred unlock
 		return
 	}
-	defer s.mu.Unlock()  // want: not a lock directly followed by its deferred unlock
-	if !s.mu.TryLock() { // want: not a lock directly followed by its deferred unlock
-		println()
-	}
-	defer s.mu.Unlock()  // want: not a lock directly followed by its deferred unlock
+	defer s.mu.Unlock() // want: not a lock directly followed by its deferred unlock
+}
+
+func deferredAfterFailedTryLockReturned(s *state) {
 	if !s.mu.TryLock() { // want: not a lock directly followed by its deferred unlock
 		return
-	} else {
-		println()
 	}
 	defer s.mu.Unlock() // want: not a lock directly followed by its deferred unlock
 }
