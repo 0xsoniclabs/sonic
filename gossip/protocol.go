@@ -100,8 +100,10 @@ const (
 	// maxSmallMsgSize leaves ample room for the largest valid message made of
 	// hashes or IDs, which has hardLimitItems entries of 33 bytes each.
 	maxSmallMsgSize = 64 * 1024
-	// maxPeerInfosMsgSize fits hardLimitItems enodes of up to 1 KiB each.
+	// maxPeerInfosMsgSize fits hardLimitItems enodes of maxEndPointSize each.
 	maxPeerInfosMsgSize = 1024 * 1024
+	// maxEndPointSize is the maximum length of a peer's encoded end-point.
+	maxEndPointSize = 1024
 )
 
 // maxMsgSize returns the maximum accepted size of a message with the given code.

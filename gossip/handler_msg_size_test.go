@@ -27,7 +27,10 @@ import (
 	"github.com/Fantom-foundation/lachesis-base/hash"
 	"github.com/Fantom-foundation/lachesis-base/utils/cachescale"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/p2p"
+	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
 )
@@ -138,6 +141,67 @@ func TestHandleMsg_OversizedPeerInfosAreIgnored(t *testing.T) {
 	require.NoError(t, handle(protocolMaxMsgSize))
 }
 
+func TestHandleMsg_OversizedEndPointsAreIgnored(t *testing.T) {
+	h, err := makeFuzzedHandler(t)
+	require.NoError(t, err)
+
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	var record enr.Record
+	record.Set(enr.IPv4{127, 0, 0, 1})
+	record.Set(enr.TCP(5050))
+	require.NoError(t, enode.SignV4(&record, key))
+	node, err := enode.New(enode.ValidSchemes, &record)
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		endPoint string
+		stored   bool
+	}{
+		"IPv4":       {newEnodeURL(t, "127.0.0.1"), true},
+		"IPv6":       {newEnodeURL(t, "[2001:db8::1]"), true},
+		"DNS name":   {newEnodeURL(t, strings.Repeat("a", 253)), true},
+		"ENR":        {node.String(), true},
+		"at limit":   {newEnodeURLOfSize(t, maxEndPointSize), true},
+		"over limit": {newEnodeURLOfSize(t, maxEndPointSize+1), false},
+		// Escaping triples the size when the end-point is passed on.
+		"over limit when escaped": {newEnodeURL(t, strings.Repeat("ü", 300)), false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			previous := &peerEndPointInfo{}
+			p := newMsgSizeTestPeer(t, &fuzzMsgReadWriter{newEndPointMsg(t, test.endPoint)})
+			p.endPoint.Store(previous)
+			require.NoError(t, h.handleMsg(p))
+			if test.stored {
+				require.Equal(t, test.endPoint, p.endPoint.Load().enode.String())
+			} else {
+				require.Same(t, previous, p.endPoint.Load())
+			}
+		})
+	}
+}
+
+func TestHandleMsg_LargestPeerInfosReplyIsAccepted(t *testing.T) {
+	h, err := makeFuzzedHandler(t)
+	require.NoError(t, err)
+
+	for range hardLimitItems + 1 {
+		p := newMsgSizeTestPeer(t, &fuzzMsgReadWriter{newEndPointMsg(t, newEnodeURLOfSize(t, maxEndPointSize))})
+		require.NoError(t, h.handleMsg(p))
+		require.NoError(t, h.peers.RegisterPeer(p))
+	}
+
+	rw := &replyRecorder{fuzzMsgReadWriter: fuzzMsgReadWriter{newRawMsg(GetPeerInfosMsg, []byte{0xc0})}}
+	require.NoError(t, h.handleMsg(newMsgSizeTestPeer(t, rw)))
+	require.EqualValues(t, PeerInfosMsg, rw.reply.Code)
+	require.LessOrEqual(t, rw.reply.Size, uint32(maxPeerInfosMsgSize))
+
+	var infos peerInfoMsg
+	require.NoError(t, rw.reply.Decode(&infos))
+	require.Len(t, infos.Peers, hardLimitItems)
+}
+
 func TestMaxMsgSize_LargestValidMessagesFit(t *testing.T) {
 	hashes := make([]common.Hash, hardLimitItems)
 	ids := make(hash.Events, hardLimitItems)
@@ -147,7 +211,7 @@ func TestMaxMsgSize_LargestValidMessagesFit(t *testing.T) {
 	}
 	infos := make([]peerInfo, hardLimitItems)
 	for i := range infos {
-		infos[i].Enode = strings.Repeat("a", 512)
+		infos[i].Enode = strings.Repeat("a", maxEndPointSize)
 	}
 
 	tests := map[string]struct {
@@ -174,10 +238,37 @@ func newRawMsg(code uint64, payload []byte) *p2p.Msg {
 	return &p2p.Msg{Code: code, Size: uint32(len(payload)), Payload: bytes.NewReader(payload)}
 }
 
+func newEndPointMsg(t *testing.T, endPoint string) *p2p.Msg {
+	encoded, err := rlp.EncodeToBytes(endPoint)
+	require.NoError(t, err)
+	return newRawMsg(EndPointUpdateMsg, encoded)
+}
+
+func newEnodeURL(t *testing.T, host string) string {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	return fmt.Sprintf("enode://%x@%s:5050", crypto.FromECDSAPub(&key.PublicKey)[1:], host)
+}
+
+func newEnodeURLOfSize(t *testing.T, size int) string {
+	return newEnodeURL(t, strings.Repeat("a", size-len(newEnodeURL(t, ""))))
+}
+
 func newMsgSizeTestPeer(t *testing.T, rw p2p.MsgReadWriter) *peer {
 	p := newPeer(1, p2p.NewPeer(randomID(), "test-peer", nil), rw, DefaultPeerCacheConfig(cachescale.Identity))
 	t.Cleanup(p.Close)
 	return p
+}
+
+// replyRecorder is a peer that keeps the last reply it was sent.
+type replyRecorder struct {
+	fuzzMsgReadWriter
+	reply p2p.Msg
+}
+
+func (rw *replyRecorder) WriteMsg(msg p2p.Msg) error {
+	rw.reply = msg
+	return nil
 }
 
 // slowReader is a peer that does not read replies until it is released.

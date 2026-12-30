@@ -958,6 +958,9 @@ func (h *handler) handleMsg(p *peer) (err error) {
 	case GetPeerInfosMsg:
 		infos := []peerInfo{}
 		for _, peer := range h.peers.List() {
+			if len(infos) >= hardLimitItems {
+				break
+			}
 			if peer.Useless() {
 				continue
 			}
@@ -1016,6 +1019,8 @@ func (h *handler) handleMsg(p *peer) (err error) {
 		var enode enode.Node
 		if err := enode.UnmarshalText([]byte(encoded)); err != nil {
 			h.Log.Warn("Failed to unmarshal enode", "enode", encoded, "err", err)
+		} else if size := len(enode.String()); size > maxEndPointSize {
+			h.Log.Warn("Ignoring oversized end-point", "size", size, "peer", p.id)
 		} else {
 			p.endPoint.Store(&peerEndPointInfo{
 				enode:     enode,
