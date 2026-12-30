@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/0xsoniclabs/sonic/evmcore"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities"
 	"github.com/0xsoniclabs/sonic/utils"
 	"github.com/ethereum/go-ethereum/common"
@@ -113,6 +114,14 @@ func TestComputeEffectiveTip_TipCanBeComputedForAllTransactionKinds(t *testing.T
 				GasPrice: big.NewInt(100),
 			}),
 			expectedTip: 50, // gas price - base fee
+		},
+		"bundle envelope with price below base fee": {
+			tx: types.NewTx(&types.AccessListTx{
+				To:       &bundle.BundleProcessor,
+				Gas:      100,
+				GasPrice: big.NewInt(49),
+			}),
+			expectedTip: 0,
 		},
 	}
 

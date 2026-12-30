@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"math/big"
 
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies"
 	"github.com/0xsoniclabs/sonic/utils/frontierheap"
@@ -61,13 +62,17 @@ func (t *txWithMetadata) stage() stage {
 }
 
 // computeEffectiveTip returns the miner tip the transaction yields at the given
-// base fee. A transaction not covering the base fee has no tip to offer and is
-// rejected unless it requests sponsorship.
+// base fee. A transaction not covering the base fee is rejected, unless it is a
+// sponsorship request or a bundle envelope, whose gas price is never charged.
+// Those yield a tip of zero.
 func computeEffectiveTip(tx *txpool.LazyTransaction, baseFee *uint256.Int) (*uint256.Int, error) {
 	if baseFee == nil {
 		return new(uint256.Int).Set(tx.GasTipCap), nil
 	}
-	if tx.GasFeeCap.Cmp(baseFee) < 0 && !subsidies.IsSponsorshipRequest(tx.Tx) {
+	if tx.GasFeeCap.Cmp(baseFee) < 0 {
+		if subsidies.IsSponsorshipRequest(tx.Tx) || bundle.IsEnvelope(tx.Tx) {
+			return new(uint256.Int), nil
+		}
 		return nil, types.ErrGasFeeCapTooLow
 	}
 	tip := new(uint256.Int).Sub(tx.GasFeeCap, baseFee)
