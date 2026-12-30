@@ -351,6 +351,104 @@ func validateU256(
 	return nil
 }
 
+// IsPermissible checks whether a transaction is allowed to be included in a
+// block according to the network rules. It is used to control the set of
+// supported transaction types and their properties on the block chain.
+//
+// Rejected transactions are considered non-permissible transactions.
+// Honest validators should not suggest non-permissible transactions.
+//
+// Permissible transactions may still be rejected by the block processor due to
+// nonce or balance issues. In such cases, the transaction is considered a
+// skipped transaction. Skips should be minimized, but can not be completely
+// avoided.
+func IsPermissible(
+	tx *types.Transaction,
+	rules *opera.Rules,
+	signer types.Signer,
+) error {
+	return isPermissibleInternal(tx, rules, signer, false)
+}
+
+func isPermissibleInternal(
+	tx *types.Transaction,
+	rules *opera.Rules,
+	signer types.Signer,
+	isInBundle bool,
+) error {
+	if tx == nil {
+		return fmt.Errorf("nil transaction")
+	}
+
+	// -- Check static properties --
+
+	// TODO: verify whether the static checks are backward compatible to allow
+	// this to be enabled before Brio as well.
+	if rules.Upgrades.Brio {
+		if err := ValidateTxStatic(tx); err != nil {
+			return err
+		}
+	}
+
+	// -- Check transaction type --
+
+	maxTxType := uint8(types.BlobTxType)
+	if rules.Upgrades.Allegro {
+		maxTxType = types.SetCodeTxType
+	}
+	if tx.Type() > maxTxType {
+		return fmt.Errorf("unsupported transaction type %d, max supported is %d", tx.Type(), maxTxType)
+	}
+
+	// -- Check Type specific properties --
+
+	if tx.Type() == types.BlobTxType {
+		if have := len(tx.BlobHashes()); have > 0 {
+			return fmt.Errorf(
+				"blob transaction with blob hashes is not supported, got %d",
+				have,
+			)
+		}
+	}
+
+	if tx.Type() == types.SetCodeTxType {
+		if have := len(tx.SetCodeAuthorizations()); have == 0 {
+			return fmt.Errorf(
+				"set code transaction without authorizations is not supported",
+			)
+		}
+	}
+
+	// Starting with Brio, rules for bundled transactions are introduced.
+	if rules.Upgrades.Brio {
+		// Bundle-only transactions must not be included in blocks stand-alone.
+		if !isInBundle && bundle.IsBundleOnly(tx) {
+			return fmt.Errorf("bundle-only transactions are not supported")
+		}
+
+		// Deal with envelopes.
+		if bundle.IsEnvelope(tx) {
+			// Envelopes delivering bundles are ignored if feature is disabled.
+			if !rules.Upgrades.TransactionBundles {
+				return fmt.Errorf("bundle transactions are disabled")
+			}
+
+			// Make sure the envelope does not contain non-permissible transactions.
+			txBundle, err := bundle.OpenEnvelope(signer, tx)
+			if err != nil {
+				return fmt.Errorf("invalid bundle envelope: %w", err)
+			}
+			for _, inner := range txBundle.Transactions {
+				if err := isPermissibleInternal(inner, rules, signer, true); err != nil {
+					return fmt.Errorf("bundle contains non-permissible transaction: %w", err)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
 // ValidateTxForBlock checks if a transaction is valid based on the max gas limit
 // and base fee of the current block.
 // An error is returned if the transaction's gas exceeds the block's gas limit

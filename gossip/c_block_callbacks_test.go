@@ -49,7 +49,6 @@ import (
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc"
-	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/evmmodule"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies"
@@ -1155,8 +1154,8 @@ func testEventChecksAndBlockProcessing_HandlesProposalWithNonPermissibleTransact
 
 	permissibleTx := makeSignedTx(t, signer)
 	nonPermissibleTx := makeSignedSetCodeTxWithoutAuthorizations(t, signer, rules.NetworkID)
-	require.NoError(t, isPermissible(permissibleTx, &rules, signer))
-	require.Error(t, isPermissible(nonPermissibleTx, &rules, signer))
+	require.NoError(t, evmcore.IsPermissible(permissibleTx, &rules, signer))
+	require.Error(t, evmcore.IsPermissible(nonPermissibleTx, &rules, signer))
 
 	// The first event of the validator whose turn it is to propose the next
 	// block of the epoch, proposing the non-permissible transaction followed by
@@ -1576,8 +1575,8 @@ func TestFilterNonPermissibleTransactions_InactiveWithoutAllegro(t *testing.T) {
 	valid := types.NewTx(&types.LegacyTx{})
 	invalid := types.NewTx(&types.SetCodeTx{})
 
-	require.NoError(isPermissible(valid, &withAllegro, nil))
-	require.Error(isPermissible(invalid, &withAllegro, nil))
+	require.NoError(evmcore.IsPermissible(valid, &withAllegro, nil))
+	require.Error(evmcore.IsPermissible(invalid, &withAllegro, nil))
 
 	txs := []*types.Transaction{valid, invalid}
 
@@ -1621,13 +1620,13 @@ func TestFilterNonPermissibleTransactions_LogsIssuesOfNonPermissibleTransactions
 	log.EXPECT().Warn(
 		"Non-permissible transaction in the proposal",
 		"tx", gomock.Any(),
-		"issue", isPermissible(invalid1, &rules, nil),
+		"issue", evmcore.IsPermissible(invalid1, &rules, nil),
 	)
 
 	log.EXPECT().Warn(
 		"Non-permissible transaction in the proposal",
 		"tx", gomock.Any(),
-		"issue", isPermissible(invalid2, &rules, nil),
+		"issue", evmcore.IsPermissible(invalid2, &rules, nil),
 	)
 
 	filterNonPermissibleTransactions(
@@ -1663,255 +1662,6 @@ func TestFilterNonPermissibleTransactions_ReportsNonPermissibleTransactionsToMon
 		nil,
 		counter,
 	)
-}
-
-func TestIsPermissible_AcceptsPermissibleTransactions(t *testing.T) {
-	signer := types.LatestSignerForChainID(big.NewInt(1))
-	key, err := crypto.GenerateKey()
-	require.NoError(t, err)
-
-	tests := map[string]*types.Transaction{
-		"legacy":      types.NewTx(&types.LegacyTx{}),
-		"access list": types.NewTx(&types.AccessListTx{}),
-		"dynamic fee": types.NewTx(&types.DynamicFeeTx{}),
-		"blob":        types.NewTx(&types.BlobTx{}),
-		"set code": types.NewTx(&types.SetCodeTx{
-			AuthList: []types.SetCodeAuthorization{{}},
-		}),
-		"empty all-of bundle": bundle.AllOf().Build(),
-		"empty one-of bundle": bundle.OneOf().Build(),
-		"non-empty bundle": bundle.AllOf(
-			bundle.Step(key, &types.AccessListTx{}),
-			bundle.Step(key, &types.AccessListTx{}),
-		).Build(),
-		"composed bundle": bundle.OneOf(
-			bundle.AllOf(
-				bundle.Step(key, &types.AccessListTx{}),
-			),
-		).Build(),
-		"nested bundle": bundle.AllOf(
-			bundle.Step(key, bundle.AllOf(
-				bundle.Step(key, &types.AccessListTx{}),
-			).Build()),
-		).Build(),
-	}
-
-	rules := opera.Rules{
-		Upgrades: opera.Upgrades{
-			Allegro:            true,
-			Brio:               true,
-			TransactionBundles: true,
-		},
-	}
-	for name, tx := range tests {
-		t.Run(name, func(t *testing.T) {
-			require.NoError(t, isPermissible(tx, &rules, signer))
-		})
-	}
-}
-
-func TestIsPermissible_AcceptsSetCodeTransactionsInAllegroAndBeyond(t *testing.T) {
-	tx := types.NewTx(&types.SetCodeTx{
-		AuthList: []types.SetCodeAuthorization{{}},
-	})
-
-	for name, updates := range opera.GetAllHardForksInOrder() {
-		t.Run(name, func(t *testing.T) {
-			rules := opera.Rules{Upgrades: updates}
-			if updates.Allegro {
-				require.NoError(t, isPermissible(tx, &rules, nil))
-			} else {
-				require.ErrorContains(t,
-					isPermissible(tx, &rules, nil),
-					"unsupported transaction type",
-				)
-			}
-		})
-	}
-}
-
-func TestIsPermissible_WithBrio_RejectsTransactionsFailingStaticChecks(t *testing.T) {
-
-	invalidTx := types.NewTx(&types.DynamicFeeTx{
-		GasFeeCap: big.NewInt(-1), // Invalid gas price
-	})
-
-	issue := evmcore.ValidateTxStatic(invalidTx)
-	require.Error(t, issue)
-
-	// Before Brio, static checks are ignored for permissibility.
-	rules := opera.Rules{Upgrades: opera.Upgrades{Brio: false}}
-	require.NoError(t, isPermissible(invalidTx, &rules, nil))
-
-	// With Brio, transactions failing static checks are not permissible.
-	rules = opera.Rules{Upgrades: opera.Upgrades{Brio: true}}
-	require.ErrorIs(t, isPermissible(invalidTx, &rules, nil), issue)
-}
-
-func TestIsPermissible_WithBrio_DetectsInvalidTransactionsInBundles(t *testing.T) {
-	key, err := crypto.GenerateKey()
-	require.NoError(t, err)
-
-	invalidInnerTx := types.NewTx(&types.DynamicFeeTx{
-		GasFeeCap: new(big.Int).Lsh(big.NewInt(1), 256), // Invalid fee cap
-	})
-	issue := evmcore.ValidateTxStatic(invalidInnerTx)
-	require.Error(t, issue)
-
-	signer := types.LatestSignerForChainID(big.NewInt(1))
-
-	tests := map[string]*types.Transaction{
-		"invalid transaction in bundle": bundle.NewBuilder().AllOf(
-			bundle.Step(key, invalidInnerTx),
-		).WithSigner(signer).Build(),
-		"invalid nested transaction in bundle": bundle.NewBuilder().OneOf(
-			bundle.Step(key, bundle.NewBuilder().AllOf(
-				bundle.Step(key, invalidInnerTx),
-			).WithSigner(signer).Build()),
-		).WithSigner(signer).Build(),
-	}
-
-	for name, tx := range tests {
-		t.Run(name, func(t *testing.T) {
-			rules := opera.Rules{Upgrades: opera.Upgrades{
-				Brio:               true,
-				TransactionBundles: true,
-			}}
-			got := isPermissible(tx, &rules, signer)
-			require.ErrorIs(t, got, issue)
-		})
-	}
-}
-
-func TestIsPermissible_WithBrio_RejectsBundleOnlyTransactions(t *testing.T) {
-	require := require.New(t)
-	tx := types.NewTx(&types.AccessListTx{
-		AccessList: []types.AccessTuple{{
-			Address: bundle.BundleOnly,
-		}},
-	})
-
-	require.True(bundle.IsBundleOnly(tx))
-
-	// Before Brio, this transaction should be permissible.
-	rules := opera.Rules{Upgrades: opera.Upgrades{Brio: false}}
-	require.NoError(isPermissible(tx, &rules, nil))
-
-	// With Brio, this transaction should not be permissible.
-	rules.Upgrades.Brio = true
-	require.ErrorContains(isPermissible(tx, &rules, nil), "bundle-only transactions are not supported")
-}
-
-func TestIsPermissible_WithBrio_BundlesDisabled_RejectsBundleEnvelopes(t *testing.T) {
-	require := require.New(t)
-	signer := types.LatestSignerForChainID(big.NewInt(1))
-	tx := bundle.AllOf().Build()
-
-	require.True(bundle.IsEnvelope(tx))
-
-	// Before Brio, envelopes are accepted, but not interpreted as such.
-	rules := opera.Rules{Upgrades: opera.Upgrades{Brio: false}}
-	require.NoError(isPermissible(tx, &rules, signer))
-
-	// With Brio, envelopes are rejected if bundles are disabled.
-	rules.Upgrades.Brio = true
-	rules.Upgrades.TransactionBundles = false
-	require.ErrorContains(isPermissible(tx, &rules, signer), "bundle transactions are disabled")
-
-	// If bundles are enabled, envelopes should be accepted.
-	rules.Upgrades.TransactionBundles = true
-	require.NoError(isPermissible(tx, &rules, signer))
-}
-
-func TestIsPermissible_NonOpenableEnvelope_IsRejectedWithBrio(t *testing.T) {
-	require := require.New(t)
-	tx := types.NewTx(&types.LegacyTx{
-		To:   &bundle.BundleProcessor,
-		Data: []byte("not a valid encoding"),
-	})
-
-	require.True(bundle.IsEnvelope(tx))
-
-	// Before Brio, this is accepted.
-	rules := opera.Rules{Upgrades: opera.Upgrades{Brio: false}}
-	require.NoError(isPermissible(tx, &rules, nil))
-
-	// With Brio, and bundles disabled, this is rejected for being an envelope.
-	rules.Upgrades.Brio = true
-	rules.Upgrades.TransactionBundles = false
-	require.ErrorContains(isPermissible(tx, &rules, nil), "bundle transactions are disabled")
-
-	// With Brio and bundles enabled, this should be rejected as it's an invalid envelope.
-	rules.Upgrades.Brio = true
-	rules.Upgrades.TransactionBundles = true
-	require.ErrorContains(isPermissible(tx, &rules, nil), "invalid bundle envelope")
-}
-
-func TestIsPermissible_BundlesWithInvalidContent_Rejected(t *testing.T) {
-	require := require.New(t)
-	signer := types.LatestSignerForChainID(big.NewInt(1))
-
-	key, err := crypto.GenerateKey()
-	require.NoError(err)
-
-	tx, txBundle, _ := bundle.NewBuilder().
-		With(bundle.Step(key, &types.SetCodeTx{
-			// Invalid, since there are no authorizations.
-		})).
-		BuildEnvelopeBundleAndPlan()
-
-	rules := opera.Rules{Upgrades: opera.Upgrades{
-		Allegro:            true,
-		Brio:               true,
-		TransactionBundles: true,
-	}}
-
-	txs := txBundle.GetTransactionsInReferencedOrder()
-
-	// The first transaction in the bundle is not permissible.
-	issue := isPermissible(txs[0], &rules, signer)
-	require.Error(issue)
-
-	// Thus, the bundle should be rejected.
-	got := isPermissible(tx, &rules, signer)
-	require.ErrorContains(got, "bundle contains non-permissible transaction")
-	require.ErrorContains(got, issue.Error())
-}
-
-func TestIsPermissible_BundlesWithInvalidNestedContent_Rejected(t *testing.T) {
-	require := require.New(t)
-	signer := types.LatestSignerForChainID(big.NewInt(1))
-
-	key, err := crypto.GenerateKey()
-	require.NoError(err)
-
-	// Issues in nested bundles are also detected.
-	inner, txBundle, _ := bundle.NewBuilder().
-		With(bundle.Step(key, &types.SetCodeTx{
-			// Invalid, since there are no authorizations.
-		})).
-		BuildEnvelopeBundleAndPlan()
-
-	outer := bundle.NewBuilder().
-		With(bundle.Step(key, inner)).
-		Build()
-
-	rules := opera.Rules{Upgrades: opera.Upgrades{
-		Allegro:            true,
-		Brio:               true,
-		TransactionBundles: true,
-	}}
-
-	txs := txBundle.GetTransactionsInReferencedOrder()
-
-	// The first transaction in the bundle is not permissible.
-	issue := isPermissible(txs[0], &rules, signer)
-	require.Error(issue)
-
-	// Thus, the bundle should be rejected.
-	got := isPermissible(outer, &rules, signer)
-	require.ErrorContains(got, "bundle contains non-permissible transaction")
-	require.ErrorContains(got, issue.Error())
 }
 
 func TestMergeCheaters_CanMergeLists(t *testing.T) {
@@ -1972,40 +1722,6 @@ func TestMergeCheaters_CanMergeLists(t *testing.T) {
 			require.Equal(t, test.expected, cheaters)
 			require.Equal(t, test.a, copyA, "first argument should not be modified")
 			require.Equal(t, test.b, copyB, "second argument should not be modified")
-		})
-	}
-}
-
-func TestIsPermissible_DetectsNonPermissibleTransactions(t *testing.T) {
-	tests := map[string]struct {
-		transaction *types.Transaction
-		issue       string
-	}{
-		"nil transaction": {
-			transaction: nil,
-			issue:       "nil transaction",
-		},
-		"blob with blob hashes": {
-			transaction: types.NewTx(&types.BlobTx{
-				BlobHashes: []common.Hash{{1, 2, 3}},
-			}),
-			issue: "blob transaction with blob hashes is not supported, got 1",
-		},
-		"set code without authorization": {
-			transaction: types.NewTx(&types.SetCodeTx{}),
-			issue:       "set code transaction without authorizations is not supported",
-		},
-	}
-
-	rules := opera.Rules{
-		Upgrades: opera.Upgrades{
-			Allegro: true,
-		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			err := isPermissible(test.transaction, &rules, nil)
-			require.ErrorContains(t, err, test.issue)
 		})
 	}
 }
