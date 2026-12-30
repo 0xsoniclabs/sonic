@@ -30,6 +30,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	freeze_registry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	"github.com/0xsoniclabs/sonic/gossip/contract/driverauth100"
 	"github.com/0xsoniclabs/sonic/gossip/contract/sfc100"
 	"github.com/0xsoniclabs/sonic/opera"
@@ -969,8 +970,8 @@ func TestAccountFreeze_AppliesOnlyWhileEnabledOnARunningNetwork(t *testing.T) {
 }
 
 // TestAccountFreeze_FrozenDriverOwnerCanDisableTheFreeze ensures that freezing
-// the owner of the driver contracts does not take away control over the network
-// rules.
+// the owner of the driver contracts does not take away its control over the
+// network rules, which it changes through the NetworkRules contract.
 func TestAccountFreeze_FrozenDriverOwnerCanDisableTheFreeze(t *testing.T) {
 	for name, ownerIsContract := range map[string]bool{"contract": true, "key with an EIP-7702 delegation": false} {
 		t.Run(name, func(t *testing.T) {
@@ -1029,14 +1030,17 @@ func TestAccountFreeze_FrozenDriverOwnerCanDisableTheFreeze(t *testing.T) {
 			}
 			require.Equal(t, types.ReceiptStatusFailed, payOwner())
 
-			// the relayer makes the owner call the driver
-			callDriver := func(method string, arg any) {
-				call := tests.MustGetMethodParameters(t, driverauth100.ContractMetaData, method, arg)
-				data := tests.MustGetMethodParameters(t, payer.PayerMetaData, "forward", driverauth.ContractAddress, call)
+			// the relayer makes the owner call the NetworkRules contract and the driver
+			forward := func(to common.Address, call []byte) {
+				data := tests.MustGetMethodParameters(t, payer.PayerMetaData, "forward", to, call)
 				require.Equal(t, types.ReceiptStatusSuccessful, run(&types.LegacyTx{To: &owner, Data: data, Gas: 1_000_000}))
 			}
-			callDriver("updateNetworkRules", []byte(`{"Upgrades":{"AccountFreeze":false}}`))
-			callDriver("advanceEpochs", big.NewInt(1))
+			rules := tests.GetNetworkRules(t, net)
+			rules.Upgrades.AccountFreeze = false
+			values, err := netrules.Encode(rules)
+			require.NoError(t, err)
+			forward(netrules.GetAddress(), tests.MustGetMethodParameters(t, netrules.NetworkRulesMetaData, "set", values))
+			forward(driverauth.ContractAddress, tests.MustGetMethodParameters(t, driverauth100.ContractMetaData, "advanceEpochs", big.NewInt(1)))
 
 			// each payment also produces a block, letting the epoch end
 			require.NoError(t, tests.WaitFor(t.Context(), func(context.Context) (bool, error) {

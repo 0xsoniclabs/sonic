@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/0xsoniclabs/sonic/api/ethapi"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
 	"github.com/0xsoniclabs/sonic/gossip/contract/driverauth100"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/opera/contracts/driverauth"
@@ -234,7 +236,10 @@ func waitUntilTransactionIsRetiredFromPoolByHash(t *testing.T, client *PooledEth
 	})
 }
 
-// UpdateNetworkRules sends a transaction to update the network rules.
+// UpdateNetworkRules sends a transaction to update the network rules: before Canto to the driver,
+// from Canto on to the NetworkRules contract, failing on a change the rules reject. A change
+// enabling Canto also installs the NetworkRules contract behind a proxy, holding the new rules;
+// it has to be the only rule change of its epoch.
 func UpdateNetworkRules(t *testing.T, net *IntegrationTestNet, rulesChange any) {
 	t.Helper()
 	require := require.New(t)
@@ -246,8 +251,52 @@ func UpdateNetworkRules(t *testing.T, net *IntegrationTestNet, rulesChange any) 
 	b, err := json.Marshal(rulesChange)
 	require.NoError(err)
 
+	rulesContract, err := netrules.NewNetworkRules(netrules.GetAddress(), client)
+	require.NoError(err)
+	setRules := func(rules opera.Rules) {
+		values, err := netrules.Encode(rules)
+		require.NoError(err)
+		receipt, err := net.Apply(func(ops *bind.TransactOpts) (*types.Transaction, error) {
+			return rulesContract.Set(ops, values)
+		})
+		require.NoError(err)
+		require.Equal(types.ReceiptStatusSuccessful, receipt.Status)
+	}
+
+	current := GetNetworkRules(t, net)
+	if current.Upgrades.Canto {
+		code, err := client.CodeAt(t.Context(), netrules.GetAddress(), nil)
+		require.NoError(err)
+		require.NotEmpty(code)
+		pending, err := netrules.ReadRules(storageReader{t, client}, current)
+		require.NoError(err)
+		rules, err := opera.UpdateRules(pending, b)
+		require.NoError(err)
+		require.NoError(rules.Validate(current))
+		setRules(rules)
+		return
+	}
+
 	contract, err := driverauth100.NewContract(driverauth.ContractAddress, client)
 	require.NoError(err)
+
+	if next, err := opera.UpdateRules(current, b); err == nil && next.Upgrades.Canto {
+		implementation := MustDeployContract(t, net, netrules.DeployNetworkRules)
+		proxyCode := MustDeployContract(t, net, proxy.DeployProxy)
+		receipt, err := net.Apply(func(ops *bind.TransactOpts) (*types.Transaction, error) {
+			return contract.CopyCode(ops, netrules.GetAddress(), proxyCode)
+		})
+		require.NoError(err)
+		require.Equal(types.ReceiptStatusSuccessful, receipt.Status)
+		rulesProxy, err := proxy.NewProxy(netrules.GetAddress(), client)
+		require.NoError(err)
+		receipt, err = net.Apply(func(ops *bind.TransactOpts) (*types.Transaction, error) {
+			return rulesProxy.Update(ops, implementation)
+		})
+		require.NoError(err)
+		require.Equal(types.ReceiptStatusSuccessful, receipt.Status)
+		setRules(next)
+	}
 
 	receipt, err := net.Apply(func(ops *bind.TransactOpts) (*types.Transaction, error) {
 		return contract.UpdateNetworkRules(ops, b)
@@ -255,6 +304,18 @@ func UpdateNetworkRules(t *testing.T, net *IntegrationTestNet, rulesChange any) 
 
 	require.NoError(err)
 	require.Equal(receipt.Status, types.ReceiptStatusSuccessful)
+}
+
+// storageReader reads the storage of the network's latest block.
+type storageReader struct {
+	t      *testing.T
+	client *PooledEthClient
+}
+
+func (r storageReader) GetState(address common.Address, key common.Hash) common.Hash {
+	value, err := r.client.StorageAt(r.t.Context(), address, key, nil)
+	require.NoError(r.t, err)
+	return common.BytesToHash(value)
 }
 
 // GetNetworkRules retrieves the current network rules from the node.

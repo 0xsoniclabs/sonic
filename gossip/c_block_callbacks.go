@@ -19,6 +19,7 @@ package gossip
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -47,6 +48,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/gossip/blockproc"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/verwatcher"
 	"github.com/0xsoniclabs/sonic/gossip/emitter"
@@ -954,6 +956,9 @@ func endBlock(
 
 	// Seal epoch if requested
 	if sealing {
+		if rules := networkRulesFromContract(statedb, es.Rules); rules != nil {
+			bs.DirtyRules = rules
+		}
 		sealer.Update(bs, es)
 		prevUpg := es.Rules.Upgrades
 
@@ -1178,6 +1183,27 @@ func spillBlockEvents(
 		}
 	}
 	return fullEvents
+}
+
+// networkRulesFromContract returns the next epoch's rules held by the NetworkRules contract if
+// the current epoch runs Canto, or nil if it does not or the contract is missing or holds
+// malformed or invalid rules. It stops the node if the contract requires a newer client.
+func networkRulesFromContract(statedb state.StateDB, rules opera.Rules) *opera.Rules {
+	if !rules.Upgrades.Canto {
+		return nil
+	}
+	updated, err := netrules.ReadRules(statedb, rules)
+	if errors.Is(err, netrules.ErrUnsupported) {
+		log.Crit("The network rules contract requires a newer client", "err", err)
+	}
+	if err == nil {
+		err = updated.Validate(rules)
+	}
+	if err != nil {
+		log.Warn("Keeping the network rules, the network rules contract holds no valid rules", "err", err)
+		return nil
+	}
+	return &updated
 }
 
 func mergeCheaters(a, b lachesis.Cheaters) lachesis.Cheaters {

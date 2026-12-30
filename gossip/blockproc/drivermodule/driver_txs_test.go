@@ -23,10 +23,13 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/0xsoniclabs/sonic/evmcore/core_types"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies"
 	"github.com/0xsoniclabs/sonic/inter/iblockproc"
 	"github.com/0xsoniclabs/sonic/logger"
 	"github.com/0xsoniclabs/sonic/opera"
+	"github.com/0xsoniclabs/sonic/opera/contracts/driver"
+	"github.com/0xsoniclabs/sonic/opera/contracts/driver/driverpos"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/Fantom-foundation/lachesis-base/inter/pos"
 	"github.com/ethereum/go-ethereum/common"
@@ -492,4 +495,26 @@ func TestComputeEffectiveFee_MissingBlobGasPrice_ReportsIfBlobGasIsUsed(t *testi
 	receipt.BlobGasUsed = 1
 	_, err = ComputeEffectiveFee(nil, receipt)
 	require.ErrorContains(t, err, "missing blob gas price")
+}
+
+func TestDriverTxListener_OnNewLog_UpdatesRulesOnlyBeforeCanto(t *testing.T) {
+	diff := []byte(`{"Economy":{"BlockMissedSlack":42}}`)
+	data := append(common.BigToHash(big.NewInt(32)).Bytes(), common.BigToHash(big.NewInt(int64(len(diff)))).Bytes()...)
+	data = append(data, diff...)
+
+	tests := map[string]struct {
+		upgrades opera.Upgrades
+		updated  bool
+	}{
+		"Brio":  {upgrades: opera.GetBrioUpgrades(), updated: true},
+		"Canto": {upgrades: opera.GetCantoUpgrades(), updated: false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			rules := opera.FakeNetRules(test.upgrades)
+			listener := NewDriverTxListenerModule().Start(iblockproc.BlockCtx{}, iblockproc.BlockState{}, iblockproc.EpochState{Rules: rules})
+			listener.OnNewLog(&core_types.Log{Address: driver.ContractAddress, Topics: []common.Hash{driverpos.Topics.UpdateNetworkRules}, Data: data})
+			require.Equal(t, test.updated, listener.Finalize().DirtyRules != nil)
+		})
+	}
 }

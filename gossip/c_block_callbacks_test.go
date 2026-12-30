@@ -51,6 +51,7 @@ import (
 	"github.com/0xsoniclabs/sonic/gossip/blockproc"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/bundle"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/evmmodule"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies"
 	"github.com/0xsoniclabs/sonic/gossip/emitter"
@@ -545,6 +546,30 @@ func TestConsensusCallback_UsesLedgerFromTheBlockAfterTheOneEnablingCanto(t *tes
 
 	ledger.EXPECT().Head().DoAndReturn(NewLedger(store, evmmodule.New(), nil, false).Head)
 	produceBlock()
+}
+
+func TestConsensusCallback_SealingFromCantoOn_TakesTheNextRulesFromTheContract(t *testing.T) {
+	store := newInMemoryStoreWithGenesisData(t, opera.GetCantoUpgrades(), 1, 2)
+	inContract := store.GetEpochState().Rules.Economy.BlockMissedSlack
+
+	// Let the next block seal the epoch, with rules differing from the contract's.
+	bs, es := store.GetBlockState(), store.GetEpochState()
+	es.Rules.Economy.BlockMissedSlack++
+	bs.AdvanceEpochs = 1
+	store.SetBlockEpochState(bs, es)
+
+	beginBlock := consensusCallbackBeginBlockFn(
+		nil, new(sync.WaitGroup), new(uint32), store, NewLedger(store, evmmodule.New(), nil, false), DefaultBlockProc(), false, nil, &[]*emitter.Emitter{}, nil, new(bool),
+	)
+	atroposBuilder := inter.MutableEventPayload{}
+	atroposBuilder.SetCreator(1)
+	atroposBuilder.SetMedianTime(bs.LastBlock.Time + es.Rules.Blocks.MaxEmptyBlockSkipPeriod + 1)
+	atropos := atroposBuilder.Build()
+	callbacks := beginBlock(&lachesis.Block{Atropos: atropos.ID()})
+	callbacks.ApplyEvent(atropos)
+	callbacks.EndBlock()
+
+	require.Equal(t, inContract, store.GetEpochState().Rules.Economy.BlockMissedSlack)
 }
 
 func TestConsensusCallback_BeginsBlockWithParamsFromConsensusAndLogsToTxListener(t *testing.T) {
@@ -1912,6 +1937,72 @@ func TestIsPermissible_BundlesWithInvalidNestedContent_Rejected(t *testing.T) {
 	got := isPermissible(outer, &rules, signer)
 	require.ErrorContains(got, "bundle contains non-permissible transaction")
 	require.ErrorContains(got, issue.Error())
+}
+
+func TestNetworkRulesFromContract_ReturnsTheRulesOnlyIfTheContractHoldsValidRules(t *testing.T) {
+	epochRules := opera.FakeNetRules(opera.GetCantoUpgrades())
+
+	fromContract := epochRules.Copy()
+	fromContract.Economy.BlockMissedSlack = 42
+
+	beforeCanto := epochRules.Copy()
+	beforeCanto.Upgrades.Canto = false
+	valid, err := netrules.InitialStorage(fromContract)
+	require.NoError(t, err)
+	beforeCantoStorage, err := netrules.InitialStorage(beforeCanto)
+	require.NoError(t, err)
+	overflow, err := netrules.InitialStorage(epochRules)
+	require.NoError(t, err)
+	overflow[netrules.SlotFor(netrules.FieldCount-1)] = common.BigToHash(new(big.Int).Lsh(big.NewInt(1), 64))
+
+	tests := map[string]struct {
+		storage map[common.Hash]common.Hash
+		want    *opera.Rules
+	}{
+		"valid rules":            {storage: valid, want: &fromContract},
+		"hard fork before Canto": {storage: beforeCantoStorage, want: nil},
+		"field overflow":         {storage: overflow, want: nil},
+		"not deployed":           {storage: nil, want: nil},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			statedb := state.NewMockStateDB(gomock.NewController(t))
+			statedb.EXPECT().GetState(netrules.GetAddress(), gomock.Any()).DoAndReturn(
+				func(_ common.Address, slot common.Hash) common.Hash { return test.storage[slot] },
+			).Times(int(netrules.FieldCount))
+
+			require.Equal(t, test.want, networkRulesFromContract(statedb, epochRules))
+		})
+	}
+}
+
+func TestNetworkRulesFromContract_BeforeCanto_LeavesTheRulesUnread(t *testing.T) {
+	statedb := state.NewMockStateDB(gomock.NewController(t))
+	require.Nil(t, networkRulesFromContract(statedb, opera.FakeNetRules(opera.GetBrioUpgrades())))
+}
+
+func TestNetworkRulesFromContract_UnknownHardFork_TerminatesProcess(t *testing.T) {
+	const envChild = "SONIC_TEST_NETWORK_RULES_CONTRACT_CHILD"
+	if os.Getenv(envChild) == "1" {
+		log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelCrit, false)))
+		statedb := state.NewMockStateDB(gomock.NewController(t))
+		statedb.EXPECT().GetState(netrules.GetAddress(), netrules.SlotFor(netrules.FieldHardFork)).
+			Return(common.BigToHash(big.NewInt(int64(netrules.HardForkCanto) + 1)))
+		networkRulesFromContract(statedb, opera.FakeNetRules(opera.GetCantoUpgrades()))
+		// reached only if log.Crit did not terminate the process
+		os.Exit(2)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), envChild+"=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 1, exitErr.ExitCode())
+	require.Contains(t, stderr.String(), "The network rules contract requires a newer client")
 }
 
 func TestMergeCheaters_CanMergeLists(t *testing.T) {
