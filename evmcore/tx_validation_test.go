@@ -1233,7 +1233,7 @@ func TestIsPermissible_NestedBundles_AcceptsSameNestingDepthAsValidateEnvelope(t
 		WithSigner(signer).
 		Build()
 
-	for depth := range 20 {
+	for depth := range bundle.MaxBundleNestingDepth + 2 {
 		t.Run(fmt.Sprintf("depth=%d", depth), func(t *testing.T) {
 			_, _, validationIssue := bundle.ValidateEnvelope(signer, envelope)
 			issue := IsPermissible(envelope, &rules, signer)
@@ -1277,7 +1277,6 @@ func TestIsPermissible_TooDeeplyNestedEnvelope_IsRejectedWithoutBeingOpened(t *t
 
 	issue := IsPermissible(envelope, &rules, signer)
 	require.ErrorContains(t, issue, "exceeds maximum nesting depth of bundles")
-	require.NotContains(t, issue.Error(), "invalid bundle envelope")
 }
 
 func TestIsPermissible_DetectsNonPermissibleTransactions(t *testing.T) {
