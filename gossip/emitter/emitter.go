@@ -31,6 +31,7 @@ import (
 	"github.com/0xsoniclabs/sonic/evmcore"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/utils"
+	"github.com/0xsoniclabs/sonic/utils/locks"
 	"github.com/0xsoniclabs/sonic/utils/txtime"
 	"github.com/Fantom-foundation/lachesis-base/emitter/ancestor"
 	"github.com/Fantom-foundation/lachesis-base/hash"
@@ -316,9 +317,8 @@ func (em *Emitter) tick() {
 
 	em.recheckChallenges()
 
-	em.intervalsMinLock.Lock()
-	min := em.intervals.Min
-	em.intervalsMinLock.Unlock()
+	var min time.Duration
+	locks.WithLock(&em.intervalsMinLock, func() { min = em.intervals.Min })
 
 	if em.timeSinceLastEmit() >= min {
 		_, err := em.EmitEvent()

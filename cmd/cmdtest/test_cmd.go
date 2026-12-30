@@ -247,8 +247,8 @@ func (tl *testlogger) Write(b []byte) (n int, err error) {
 		}
 	}
 	tl.mu.Lock()
+	defer tl.mu.Unlock()
 	tl.buf.Write(b)
-	tl.mu.Unlock()
 	return len(b), err
 }
 

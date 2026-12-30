@@ -31,6 +31,7 @@ import (
 	"github.com/0xsoniclabs/sonic/opera/contracts/emitterdriver"
 	"github.com/0xsoniclabs/sonic/utils"
 	"github.com/0xsoniclabs/sonic/utils/adapters/vecmt2dagidx"
+	"github.com/0xsoniclabs/sonic/utils/locks"
 )
 
 // OnNewEpoch should be called after each epoch change, and on startup
@@ -86,9 +87,9 @@ func (em *Emitter) OnNewEpoch(newValidators *pos.Validators, newEpoch idx.Epoch)
 	}
 
 	// sanity check to ensure that durations aren't too small/large
-	em.intervalsMinLock.Lock()
-	em.intervals.Min = maxDuration(minDuration(em.config.EmitIntervals.Min*20, extMinInterval), em.config.EmitIntervals.Min/4)
-	em.intervalsMinLock.Unlock()
+	locks.WithLock(&em.intervalsMinLock, func() {
+		em.intervals.Min = maxDuration(minDuration(em.config.EmitIntervals.Min*20, extMinInterval), em.config.EmitIntervals.Min/4)
+	})
 	em.globalConfirmingInterval.Store(
 		uint64(maxDuration(
 			minDuration(em.config.EmitIntervals.Confirming*20, extConfirmingInterval),

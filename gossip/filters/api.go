@@ -29,6 +29,7 @@ import (
 	"github.com/0xsoniclabs/sonic/evmcore"
 
 	"github.com/0xsoniclabs/sonic/api/ethapi"
+	"github.com/0xsoniclabs/sonic/utils/locks"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -125,17 +126,17 @@ func timeoutLoop(
 		if api == nil {
 			return // API has been destroyed, exit the loop
 		}
-		api.filtersMu.Lock()
-		for id, f := range api.filters {
-			select {
-			case <-f.deadline.C:
-				toUninstall = append(toUninstall, f.s)
-				delete(api.filters, id)
-			default:
-				continue
+		locks.WithLock(&api.filtersMu, func() {
+			for id, f := range api.filters {
+				select {
+				case <-f.deadline.C:
+					toUninstall = append(toUninstall, f.s)
+					delete(api.filters, id)
+				default:
+					continue
+				}
 			}
-		}
-		api.filtersMu.Unlock()
+		})
 
 		// Unsubscribes are processed outside the lock to avoid the following scenario:
 		// event loop attempts broadcasting events to still active filters while
@@ -163,27 +164,25 @@ func (api *PublicFilterAPI) NewPendingTransactionFilter(fullTxs *bool) rpc.ID {
 
 	fullTxsBool := fullTxs != nil && *fullTxs
 	api.filtersMu.Lock()
+	defer api.filtersMu.Unlock()
 	api.filters[pendingTxSub.ID] = &filter{
 		typ:                   PendingTransactionsSubscription,
 		serveFullTransactions: fullTxsBool,
 		deadline:              time.NewTimer(deadline),
 		hashes:                make([]common.Hash, 0),
 		s:                     pendingTxSub}
-	api.filtersMu.Unlock()
 
 	go func() {
 		for {
 			select {
 			case ptx := <-pendingTxs:
-				api.filtersMu.Lock()
-				if f, found := api.filters[pendingTxSub.ID]; found {
-					f.pendingTransactions = append(f.pendingTransactions, ptx...)
-				}
-				api.filtersMu.Unlock()
+				locks.WithLock(&api.filtersMu, func() {
+					if f, found := api.filters[pendingTxSub.ID]; found {
+						f.pendingTransactions = append(f.pendingTransactions, ptx...)
+					}
+				})
 			case <-pendingTxSub.Err():
-				api.filtersMu.Lock()
-				delete(api.filters, pendingTxSub.ID)
-				api.filtersMu.Unlock()
+				locks.WithLock(&api.filtersMu, func() { delete(api.filters, pendingTxSub.ID) })
 				return
 			}
 		}
@@ -247,22 +246,20 @@ func (api *PublicFilterAPI) NewBlockFilter() rpc.ID {
 	)
 
 	api.filtersMu.Lock()
+	defer api.filtersMu.Unlock()
 	api.filters[headerSub.ID] = &filter{typ: BlocksSubscription, deadline: time.NewTimer(deadline), hashes: make([]common.Hash, 0), s: headerSub}
-	api.filtersMu.Unlock()
 
 	go func() {
 		for {
 			select {
 			case h := <-headers:
-				api.filtersMu.Lock()
-				if f, found := api.filters[headerSub.ID]; found {
-					f.hashes = append(f.hashes, *h.Hash)
-				}
-				api.filtersMu.Unlock()
+				locks.WithLock(&api.filtersMu, func() {
+					if f, found := api.filters[headerSub.ID]; found {
+						f.hashes = append(f.hashes, *h.Hash)
+					}
+				})
 			case <-headerSub.Err():
-				api.filtersMu.Lock()
-				delete(api.filters, headerSub.ID)
-				api.filtersMu.Unlock()
+				locks.WithLock(&api.filtersMu, func() { delete(api.filters, headerSub.ID) })
 				return
 			}
 		}
@@ -368,22 +365,20 @@ func (api *PublicFilterAPI) NewFilter(crit FilterCriteria) (rpc.ID, error) {
 	}
 
 	api.filtersMu.Lock()
+	defer api.filtersMu.Unlock()
 	api.filters[logsSub.ID] = &filter{typ: LogsSubscription, crit: crit, deadline: time.NewTimer(deadline), logs: make([]*types.Log, 0), s: logsSub}
-	api.filtersMu.Unlock()
 
 	go func() {
 		for {
 			select {
 			case l := <-logs:
-				api.filtersMu.Lock()
-				if f, found := api.filters[logsSub.ID]; found {
-					f.logs = append(f.logs, l...)
-				}
-				api.filtersMu.Unlock()
+				locks.WithLock(&api.filtersMu, func() {
+					if f, found := api.filters[logsSub.ID]; found {
+						f.logs = append(f.logs, l...)
+					}
+				})
 			case <-logsSub.Err():
-				api.filtersMu.Lock()
-				delete(api.filters, logsSub.ID)
-				api.filtersMu.Unlock()
+				locks.WithLock(&api.filtersMu, func() { delete(api.filters, logsSub.ID) })
 				return
 			}
 		}
@@ -432,12 +427,16 @@ func (api *PublicFilterAPI) GetLogs(ctx context.Context, crit FilterCriteria) ([
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_uninstallfilter
 func (api *PublicFilterAPI) UninstallFilter(id rpc.ID) bool {
-	api.filtersMu.Lock()
-	f, found := api.filters[id]
-	if found {
-		delete(api.filters, id)
-	}
-	api.filtersMu.Unlock()
+	var (
+		f     *filter
+		found bool
+	)
+	locks.WithLock(&api.filtersMu, func() {
+		f, found = api.filters[id]
+		if found {
+			delete(api.filters, id)
+		}
+	})
 	if found {
 		f.s.Unsubscribe()
 	}
@@ -450,9 +449,11 @@ func (api *PublicFilterAPI) UninstallFilter(id rpc.ID) bool {
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_getfilterlogs
 func (api *PublicFilterAPI) GetFilterLogs(ctx context.Context, id rpc.ID) ([]*types.Log, error) {
-	api.filtersMu.Lock()
-	f, found := api.filters[id]
-	api.filtersMu.Unlock()
+	var (
+		f     *filter
+		found bool
+	)
+	locks.WithLock(&api.filtersMu, func() { f, found = api.filters[id] })
 
 	if !found || f.typ != LogsSubscription {
 		return nil, fmt.Errorf("filter not found")
