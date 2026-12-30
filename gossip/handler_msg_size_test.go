@@ -35,7 +35,8 @@ import (
 func TestHandleMsg_SlowReadingPeersDoNotBlockOtherPeers(t *testing.T) {
 	const numSlowPeers = 50 // the default peer limit
 
-	for _, size := range []int{maxSmallMsgSize, protocolMaxMsgSize} {
+	// Requests within the limit block on the reply, larger ones are rejected.
+	for size, tooLarge := range map[int]bool{maxSmallMsgSize: false, protocolMaxMsgSize: true} {
 		t.Run(fmt.Sprintf("size=%d", size), func(t *testing.T) {
 			h, err := makeFuzzedHandler(t)
 			require.NoError(t, err)
@@ -49,24 +50,24 @@ func TestHandleMsg_SlowReadingPeersDoNotBlockOtherPeers(t *testing.T) {
 			request := make([]byte, size)
 			request[0] = 0xc0 // empty RLP list
 			writing := make(chan struct{}, numSlowPeers)
-			returned := make(chan struct{}, numSlowPeers)
+			returned := make(chan error, numSlowPeers)
 			for range numSlowPeers {
 				p := newMsgSizeTestPeer(t, &slowReader{
 					fuzzMsgReadWriter: fuzzMsgReadWriter{newRawMsg(GetPeerInfosMsg, request)},
 					writing:           writing,
 					release:           release,
 				})
-				wg.Go(func() {
-					_ = h.handleMsg(p)
-					returned <- struct{}{}
-				})
+				wg.Go(func() { returned <- h.handleMsg(p) })
 			}
 
 			// Wait until the slow peers hold as much as they can get.
 			for range numSlowPeers {
 				select {
 				case <-writing:
-				case <-returned:
+					require.False(t, tooLarge, "oversized request was answered")
+				case err := <-returned:
+					require.True(t, tooLarge, "request was not answered: %v", err)
+					require.ErrorContains(t, err, errorToString[ErrMsgTooLarge])
 				case <-time.After(5 * time.Second):
 					t.Fatal("slow peers exhausted the message semaphore")
 				}
@@ -92,11 +93,26 @@ func TestHandleMsg_SizeLimitOfMessageTypeIsExact(t *testing.T) {
 	h, err := makeFuzzedHandler(t)
 	require.NoError(t, err)
 
-	for code := uint64(ProgressMsg); code <= EndPointUpdateMsg; code++ {
-		limit := maxMsgSize(code)
-		if code == PeerInfosMsg {
-			limit = protocolMaxMsgSize // ignored above maxPeerInfosMsgSize
-		}
+	const KiB, MiB = 1024, 1024 * 1024
+	limits := map[uint64]uint32{
+		HandshakeMsg:         64 * KiB,
+		ProgressMsg:          64 * KiB,
+		EvmTxsMsg:            10 * MiB,
+		NewEvmTxHashesMsg:    64 * KiB,
+		GetEvmTxsMsg:         64 * KiB,
+		NewEventIDsMsg:       64 * KiB,
+		GetEventsMsg:         64 * KiB,
+		EventsMsg:            10 * MiB,
+		RequestEventsStream:  64 * KiB,
+		EventsStreamResponse: 64 * KiB,
+		GetPeerInfosMsg:      64 * KiB,
+		PeerInfosMsg:         10 * MiB, // ignored above 1 MiB
+		GetEndPointMsg:       64 * KiB,
+		EndPointUpdateMsg:    64 * KiB,
+	}
+	require.Len(t, limits, EndPointUpdateMsg+1)
+
+	for code, limit := range limits {
 		for size, tooLarge := range map[uint32]bool{limit: false, limit + 1: true} {
 			t.Run(fmt.Sprintf("code=%d/size=%d", code, size), func(t *testing.T) {
 				msg := newRawMsg(code, make([]byte, size))
