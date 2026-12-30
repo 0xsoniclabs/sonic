@@ -218,11 +218,12 @@ func TestMaxMsgSize_LargestValidMessagesFit(t *testing.T) {
 		code    uint64
 		payload any
 	}{
-		"tx hashes":       {NewEvmTxHashesMsg, hashes},
-		"tx request":      {GetEvmTxsMsg, hashes},
-		"event IDs":       {NewEventIDsMsg, ids},
-		"event request":   {GetEventsMsg, ids},
-		"stream response": {EventsStreamResponse, &dagChunk{SessionID: 1<<32 - 1, IDs: ids}},
+		"tx hashes":     {NewEvmTxHashesMsg, hashes},
+		"tx request":    {GetEvmTxsMsg, hashes},
+		"event IDs":     {NewEventIDsMsg, ids},
+		"event request": {GetEventsMsg, ids},
+		// The handler counts the chunk itself as an item.
+		"stream response": {EventsStreamResponse, &dagChunk{SessionID: 1<<32 - 1, IDs: ids[1:]}},
 		"peer infos":      {PeerInfosMsg, &peerInfoMsg{Peers: infos}},
 	}
 	for name, test := range tests {
