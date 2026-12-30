@@ -27,111 +27,97 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStringWithCommit_ReturnsAvailableInfo(t *testing.T) {
-	version, commit, date, dirty := _version, gitCommit, gitDate, gitDirty
-	t.Cleanup(func() { _version, gitCommit, gitDate, gitDirty = version, commit, date, dirty })
+func TestString_ReturnsAvailableInfo(t *testing.T) {
+	version, tagged, commit, dirty := _version, isTagged, gitCommit, gitDirty
+	t.Cleanup(func() { _version, isTagged, gitCommit, gitDirty = version, tagged, commit, dirty })
 
-	release := Version{Major: 1, Minor: 2, Patch: 3}
-	candidate := Version{Major: 1, Minor: 2, Patch: 3, ReleaseCandidate: 4}
-	development := Version{Major: 1, Minor: 2, IsDevelopment: true}
-
+	const hash = "0123456789abcdef"
 	tests := map[string]struct {
-		version      Version
-		commit, date string
-		dirty        bool
-		expected     string
+		tags, commit   string
+		dirty          bool
+		want, wantFull string
 	}{
-		"no git info": {
-			version:  release,
-			expected: "1.2.3",
-		},
-		"no git info with release candidate": {
-			version:  candidate,
-			expected: "1.2.3-rc.4",
-		},
-		"no git info with dev version": {
-			version:  development,
-			expected: "1.2.0-dev",
-		},
-		"commit": {
-			version: release, commit: "0123456789abcdef",
-			expected: "1.2.3-01234567",
-		},
-		"too short commit": {
-			version: release, commit: "0123456",
-			expected: "1.2.3",
-		},
-		"date": {
-			version: release, date: "1700000000",
-			expected: "1.2.3-1700000000",
-		},
-		"dirty": {
-			version: release, dirty: true,
-			expected: "1.2.3-dirty",
-		},
-		"release": {
-			version: release, commit: "0123456789abcdef", date: "1700000000",
-			expected: "1.2.3-01234567-1700000000",
-		},
-		"release with local changes": {
-			version: release, commit: "0123456789abcdef", date: "1700000000", dirty: true,
-			expected: "1.2.3-01234567-1700000000-dirty",
-		},
+		"nothing":              {want: "unknown", wantFull: "unknown"},
+		"too short commit":     {commit: "0123456", want: "unknown", wantFull: "unknown"},
+		"commit":               {commit: hash, want: "01234567", wantFull: "01234567"},
+		"dirty commit":         {commit: hash, dirty: true, want: "01234567-dirty", wantFull: "01234567-dirty"},
+		"release":              {tags: "v1.2.3", commit: hash, want: "1.2.3", wantFull: "1.2.3-01234567"},
+		"dirty release":        {tags: "v1.2.3", commit: hash, dirty: true, want: "1.2.3", wantFull: "1.2.3-01234567-dirty"},
+		"release candidate":    {tags: "v1.2.3-rc.4", commit: hash, want: "1.2.3-rc.4", wantFull: "1.2.3-rc.4-01234567"},
+		"tag without a commit": {tags: "v1.2.3", want: "1.2.3", wantFull: "1.2.3"},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			_version, gitCommit, gitDate, gitDirty = test.version, test.commit, test.date, test.dirty
-			require.Equal(t, test.expected, StringWithCommit())
+			_version, isTagged = latestRelease(test.tags)
+			gitCommit, gitDirty = test.commit, test.dirty
+			require.Equal(t, test.want, String())
+			require.Equal(t, test.wantFull, StringWithCommit())
 		})
 	}
 }
 
-func TestMakeVersion_AcceptValidVersionNumber(t *testing.T) {
-	tests := map[string]struct {
-		major, minor, patch int
-		preRelease          string
-	}{
-		"1.2.3":        {major: 1, minor: 2, patch: 3},
-		"1.2.0-dev":    {major: 1, minor: 2, preRelease: "dev"},
-		"1.2.3-rc.4":   {major: 1, minor: 2, patch: 3, preRelease: "rc.4"},
-		"1.2.3-rc.255": {major: 1, minor: 2, patch: 3, preRelease: "rc.255"},
+func TestParseTag_AcceptsReleaseTags(t *testing.T) {
+	tests := map[string]Version{
+		"v1.2.3":             {Major: 1, Minor: 2, Patch: 3},
+		"v1.2.0":             {Major: 1, Minor: 2},
+		"v1.2.3-rc.4":        {Major: 1, Minor: 2, Patch: 3, ReleaseCandidate: 4},
+		"v1.2.3-rc.255":      {Major: 1, Minor: 2, Patch: 3, ReleaseCandidate: 255},
+		"v65535.65535.65535": {Major: 65535, Minor: 65535, Patch: 65535},
 	}
-
-	for want, test := range tests {
-		version, err := makeVersion(test.major, test.minor, test.patch, test.preRelease)
-		if err != nil {
-			t.Errorf("version %s returned an error: %v", want, err)
-		}
-		if got := version.String(); got != want {
-			t.Errorf("version %s produces wrong result, got %q", want, got)
-		}
+	for tag, want := range tests {
+		t.Run(tag, func(t *testing.T) {
+			got, ok := parseTag(tag)
+			require.True(t, ok)
+			require.Equal(t, want, got)
+			require.Equal(t, tag, "v"+got.String())
+		})
 	}
 }
 
-func TestMakeVersion_DetectsInvalidVersionNumber(t *testing.T) {
-	tests := map[string]struct {
-		major, minor, patch int
-		preRelease          string
-	}{
-		"invalid pre-release format":        {major: 1, minor: 2, patch: 3, preRelease: "xy"},
-		"invalid release candidate":         {major: 1, minor: 2, patch: 3, preRelease: "rc"},
-		"missing dot in release candidate":  {major: 1, minor: 2, patch: 3, preRelease: "rc1"},
-		"non-numeric release candidate":     {major: 1, minor: 2, patch: 3, preRelease: "rc.X"},
-		"negative release candidate":        {major: 1, minor: 2, patch: 3, preRelease: "rc.-1"},
-		"release candidate 0":               {major: 1, minor: 2, patch: 3, preRelease: "rc.0"},
-		"release candidate exceeding 8-bit": {major: 1, minor: 2, patch: 3, preRelease: "rc.256"},
-		"patch version in development":      {major: 1, minor: 2, patch: 3, preRelease: "dev"},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			_, err := makeVersion(test.major, test.minor, test.patch, test.preRelease)
-			if err == nil {
-				t.Errorf("expected an error, got nil")
-			}
+func TestParseTag_RejectsOtherTags(t *testing.T) {
+	for _, tag := range []string{
+		"", "1.2.3", "v1.2", "v1.2.3.4", "v01.2.3", "v65536.0.0",
+		"v1.2.3-xy", "v1.2.3-dev", "v1.2.3-rc", "v1.2.3-rc1", "v1.2.3-rc.X",
+		"v1.2.3-rc.-1", "v1.2.3-rc.0", "v1.2.3-rc.256",
+		"v1.2.3-12-g01234567", "prototype/v1.2.3",
+	} {
+		t.Run(tag, func(t *testing.T) {
+			_, ok := parseTag(tag)
+			require.False(t, ok)
 		})
 	}
+}
+
+func TestLatestRelease_ReturnsHighestReleaseTag(t *testing.T) {
+	tests := map[string]string{
+		"v1.2.3-rc.1,v1.2.3":             "1.2.3",
+		"v1.2.3,v1.2.3-rc.1":             "1.2.3",
+		"v1.2.3-rc.10,v1.2.3-rc.9":       "1.2.3-rc.10",
+		"v1.10.0,v1.9.0":                 "1.10.0",
+		"v1.2.3,v1.2.4-rc.1":             "1.2.4-rc.1",
+		"v9-test,v1.2.3,v1.2.3-1-gabcde": "1.2.3",
+	}
+	for tags, want := range tests {
+		t.Run(tags, func(t *testing.T) {
+			got, ok := latestRelease(tags)
+			require.True(t, ok)
+			require.Equal(t, want, got.String())
+		})
+	}
+}
+
+func TestParseArchiveInfo_IgnoresUnexpandedPlaceholder(t *testing.T) {
+	_, _, _, ok := parseArchiveInfo("$Format:%H,%ct,%(describe:tags=true,match=v[0-9]*)$\n")
+	require.False(t, ok)
+
+	commit, date, tag, ok := parseArchiveInfo("abc,1700000000,v1.2.3\n")
+	require.True(t, ok)
+	require.Equal(t, []string{"abc", "1700000000", "v1.2.3"}, []string{commit, date, tag})
+
+	_, _, tag, ok = parseArchiveInfo("abc,1700000000,\n")
+	require.True(t, ok)
+	require.Empty(t, tag)
 }
 
 func TestParseBuildInfo_ExtractsGitInfoOfSonic(t *testing.T) {
@@ -205,9 +191,9 @@ func TestGitInfo_IsEmbeddedByGoBuild(t *testing.T) {
 		t.Skip("git is not installed")
 	}
 
-	head, err := exec.Command("git", "-c", "log.showSignature=false", "log", "-1", "--format=%H %ct").Output()
+	head, err := exec.Command("git", "-c", "log.showSignature=false", "log", "-1", "--format=%H").Output()
 	require.NoError(t, err)
-	commit, date, _ := strings.Cut(strings.TrimSpace(string(head)), " ")
+	commit := strings.TrimSpace(string(head))
 
 	binary := filepath.Join(t.TempDir(), "sonictool")
 	build := exec.Command("go", "build", "-o", binary, "../cmd/sonictool")
@@ -215,5 +201,5 @@ func TestGitInfo_IsEmbeddedByGoBuild(t *testing.T) {
 	require.NoError(t, build.Run())
 	output, err := exec.Command(binary, "--version").Output()
 	require.NoError(t, err)
-	require.Contains(t, string(output), String()+"-"+commit[:8]+"-"+date)
+	require.Contains(t, string(output), "version "+commit[:8])
 }

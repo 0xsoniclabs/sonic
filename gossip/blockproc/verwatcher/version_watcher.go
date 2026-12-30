@@ -26,10 +26,15 @@ import (
 	"github.com/0xsoniclabs/sonic/logger"
 	"github.com/0xsoniclabs/sonic/opera/contracts/driver"
 	"github.com/0xsoniclabs/sonic/opera/contracts/driver/driverpos"
+	"github.com/0xsoniclabs/sonic/version"
 )
 
 type VersionWatcher struct {
 	store *Store
+
+	// have is the release of this node, only valid if isRelease is set.
+	have      versionNumber
+	isRelease bool
 
 	done chan struct{}
 	wg   sync.WaitGroup
@@ -37,21 +42,24 @@ type VersionWatcher struct {
 }
 
 func New(store *Store) *VersionWatcher {
+	have, isRelease := getVersionNumber()
 	return &VersionWatcher{
-		store:    store,
-		done:     make(chan struct{}),
-		Instance: logger.New(),
+		store:     store,
+		have:      have,
+		isRelease: isRelease,
+		done:      make(chan struct{}),
+		Instance:  logger.New(),
 	}
 }
 
 func (w *VersionWatcher) Pause() error {
-	have := getVersionNumber()
 	needed := versionNumber(w.store.GetNetworkVersion())
-	if needed > have {
+	// Builds without a release version cannot be compared, so they are not stopped.
+	if w.isRelease && needed > w.have {
 		// This is a user-facing error, so we want to provide a clear message.
 		//nolint:staticcheck // ST1005: allow capitalized error message and punctuation
 		return fmt.Errorf("Network upgrade %v was activated. Current node version is %v. "+
-			"Please upgrade your node to continue syncing.", needed, have)
+			"Please upgrade your node to continue syncing.", needed, w.have)
 	} else if w.store.GetMissedVersion() > 0 {
 		// This is a user-facing error, so we want to provide a clear message.
 		//nolint:staticcheck // ST1005: allow capitalized error message and punctuation
@@ -79,6 +87,10 @@ func (w *VersionWatcher) log() {
 }
 
 func (w *VersionWatcher) Start() {
+	if !w.isRelease {
+		w.Log.Warn("Not built from a release tag, the node will not stop if a network upgrade requires a newer version",
+			"version", version.StringWithCommit())
+	}
 	w.log()
 	w.wg.Add(1)
 	go func() {
