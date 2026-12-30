@@ -75,6 +75,70 @@ func Test_GetBundleState_InvalidBundle_ReturnsNonExecutable(t *testing.T) {
 	require.Equal(t, state, makePermanentlyBlockedState(fmt.Sprintf("invalid bundle: %v", err)))
 }
 
+func Test_GetBundleState_ChecksPermissibilityOfBundledTransactions(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+
+	valid := bundle.Step(key, &types.AccessListTx{})
+	tipAboveFeeCap := bundle.Step(key, &types.DynamicFeeTx{GasTipCap: big.NewInt(1)})
+	blob := bundle.Step(key, &types.BlobTx{BlobHashes: []common.Hash{{1}}})
+
+	envelope := func(root bundle.BuilderStep) *types.Transaction {
+		return bundle.NewBuilder().WithSigner(signer).With(root).Build()
+	}
+	outer, _ := bundle.NewBuilder().WithSigner(signer).
+		AllOf(bundle.Step(key, envelope(bundle.OneOf(valid)))).
+		BuildBundleAndPlan()
+	bundleOnlyEnvelope := outer.GetTransactionsInReferencedOrder()[0]
+	require.True(t, bundle.IsBundleOnly(bundleOnlyEnvelope))
+
+	tests := map[string]struct {
+		envelope *types.Transaction
+		issue    string
+	}{
+		"valid":                {envelope: envelope(bundle.OneOf(valid))},
+		"bundle-only envelope": {envelope: bundleOnlyEnvelope},
+		"tip above fee cap":    {envelope: envelope(bundle.OneOf(valid, tipAboveFeeCap)), issue: ErrTipAboveFeeCap.Error()},
+		"blob hashes":          {envelope: envelope(bundle.OneOf(valid, blob)), issue: "blob transaction with blob hashes is not supported"},
+		"nested":               {envelope: envelope(bundle.AllOf(bundle.Step(key, envelope(bundle.OneOf(valid, blob))))), issue: "blob transaction with blob hashes is not supported"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			upgrades := opera.GetBrioUpgrades()
+			upgrades.TransactionBundles = true
+			chainState := NewMockChainStateForBundleEval(ctrl)
+			chainState.EXPECT().GetLatestHeader().Return(&EvmHeader{Number: big.NewInt(0)}).AnyTimes()
+			chainState.EXPECT().GetCurrentNetworkRules().Return(opera.Rules{NetworkID: 1, Upgrades: upgrades}).AnyTimes()
+
+			db := state.NewMockStateDB(ctrl)
+			db.EXPECT().HasBundleRecentlyBeenProcessed(gomock.Any()).AnyTimes()
+			db.EXPECT().GetNonce(gomock.Any()).AnyTimes()
+			db.EXPECT().InterTxSnapshot().AnyTimes()
+			db.EXPECT().RevertToInterTxSnapshot(gomock.Any()).AnyTimes()
+
+			_, _, err := bundle.ValidateEnvelope(signer, test.envelope)
+			require.NoError(t, err)
+
+			trialRun := func(*types.Transaction, ChainStateForBundleEval, state.StateDB) (*float64, bool) {
+				require.Empty(t, test.issue)
+				return nil, true
+			}
+			got := getBundleState(chainState, db, test.envelope, trialRun)
+			if test.issue == "" {
+				require.Equal(t, makeRunnableState(nil), got)
+				return
+			}
+			require.False(t, got.Executable)
+			require.False(t, got.TemporarilyBlocked)
+			require.Len(t, got.Reasons, 1)
+			require.Contains(t, got.Reasons[0], test.issue)
+		})
+	}
+}
+
 func Test_GetBundleState_OutdatedBundle_ReturnsNonExecutable(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	chainState := NewMockChainStateForBundleEval(ctrl)

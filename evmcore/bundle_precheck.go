@@ -118,11 +118,12 @@ func getBundleState(
 	envelope *types.Transaction,
 	trialRunner func(*types.Transaction, ChainStateForBundleEval, state.StateDB) (*float64, bool),
 ) BundleState {
-	chainId := big.NewInt(int64(chain.GetCurrentNetworkRules().NetworkID))
+	rules := chain.GetCurrentNetworkRules()
+	chainId := big.NewInt(int64(rules.NetworkID))
 	signer := types.LatestSignerForChainID(chainId)
 
 	// Check that bundled transactions are enabled.
-	if !chain.GetCurrentNetworkRules().Upgrades.TransactionBundles {
+	if !rules.Upgrades.TransactionBundles {
 		return makePermanentlyBlockedState("transaction bundles are not enabled on this network")
 	}
 
@@ -130,6 +131,15 @@ func getBundleState(
 	bundle, _, err := bundle.ValidateEnvelope(signer, envelope)
 	if err != nil {
 		return makePermanentlyBlockedState(fmt.Sprintf("invalid bundle: %v", err))
+	}
+
+	// Block formation drops bundles containing non-permissible transactions, even
+	// if the plan succeeds without them. Only the bundled transactions are checked
+	// since evaluations are cached by plan hash, which does not cover the envelope.
+	for _, tx := range bundle.Transactions {
+		if err := isPermissibleInternal(tx, &rules, signer, true); err != nil {
+			return makePermanentlyBlockedState(fmt.Sprintf("bundle contains non-permissible transaction: %v", err))
+		}
 	}
 
 	// Quickest filter: check if the bundle is in the valid block range.
@@ -158,7 +168,7 @@ func getBundleState(
 	// Next, check whether there are any nonce conflicts in the execution of
 	// the bundle. This is a quicker check than actually running the bundle in
 	// full to determine whether it can succeed or not.
-	state := checkForNonceConflicts(bundle, signer, stateDb, chain.GetCurrentNetworkRules().Upgrades)
+	state := checkForNonceConflicts(bundle, signer, stateDb, rules.Upgrades)
 	if !state.Executable {
 		return state
 	}

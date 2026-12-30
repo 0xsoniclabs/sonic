@@ -68,3 +68,26 @@ func TestBundle_NonExecutableBundlesAreRejected(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorContains(t, err, "bundle is not executable")
 }
+
+func TestBundle_NonPermissibleTransactionThatIsNeverRun_RejectedByThePool(t *testing.T) {
+	net := GetIntegrationTestNetWithBundlesEnabled(t)
+
+	signer := types.LatestSignerForChainID(net.GetChainId())
+	sender := tests.MakeAccountWithBalance(t, net, big.NewInt(1e18))
+	recipient := common.Address{0x01}
+
+	// The first transaction succeeds, so the second one is never run.
+	envelope := bundle.NewBuilder().
+		WithSigner(signer).
+		OneOf(
+			Step(t, net, sender, &types.AccessListTx{To: &recipient}),
+			Step(t, net, sender, &types.DynamicFeeTx{
+				To:        &recipient,
+				GasTipCap: big.NewInt(1e18), // < above the fee cap
+			}),
+		).
+		Build()
+
+	_, err := net.Send(envelope)
+	require.ErrorContains(t, err, "bundle contains non-permissible transaction")
+}
