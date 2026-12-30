@@ -68,6 +68,13 @@ func TestActive_ReturnsGatedContractsOnlyWithTheirUpgrade(t *testing.T) {
 				{Name: "FreezeRegistryImplementation", Address: common.Address{1, 2, 3, 4, 5, 6, 9}},
 			},
 		},
+		"Canto": {
+			upgrades: opera.Upgrades{Canto: true},
+			gated: []Contract{
+				{Name: "NetworkRulesProxy", ConfigKey: "NETWORK_RULES_ADDRESS", Address: common.HexToAddress("0xd100c0f100000000000000000000000000000000")},
+				{Name: "NetworkRulesImplementation", Address: common.Address{1, 2, 3, 4, 5, 6, 10}},
+			},
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -87,7 +94,7 @@ func TestActive_ReturnsCopies(t *testing.T) {
 		codes = append(codes, bytes.Clone(c.Code))
 		storages = append(storages, maps.Clone(c.Storage))
 	}
-	for _, c := range Active(opera.Upgrades{Allegro: true, GasSubsidies: true, TransactionPriorities: true, AccountFreeze: true}) {
+	for _, c := range Active(opera.Upgrades{Allegro: true, GasSubsidies: true, TransactionPriorities: true, AccountFreeze: true, Canto: true}) {
 		c.Code[0]++
 		for key := range c.Storage {
 			c.Storage[key] = common.Hash{}
@@ -99,8 +106,8 @@ func TestActive_ReturnsCopies(t *testing.T) {
 	}
 }
 
-func TestIsSystemContract_ReportsActiveContractsExceptRegistryImplementations(t *testing.T) {
-	for _, upgrades := range []opera.Upgrades{{}, {Allegro: true}, {GasSubsidies: true}, {TransactionPriorities: true}, {AccountFreeze: true}} {
+func TestIsSystemContract_ReportsActiveContractsExceptImplementations(t *testing.T) {
+	for _, upgrades := range []opera.Upgrades{{}, {Allegro: true}, {GasSubsidies: true}, {TransactionPriorities: true}, {AccountFreeze: true}, {Canto: true}} {
 		active := Active(upgrades)
 		for _, c := range all() {
 			isActive := slices.ContainsFunc(active, func(a Contract) bool { return a.Address == c.Address })

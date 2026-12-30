@@ -29,6 +29,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/evmcore"
 	freezeRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	priorityRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
 	subsidiesRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -169,6 +170,7 @@ func TestMakeConfigFromUpgrade_Reports_AvailableSystemContracts(t *testing.T) {
 	gasSubsidiesHeight := idx.Block(10)
 	prioritiesHeight := idx.Block(15)
 	freezeHeight := idx.Block(20)
+	cantoHeight := idx.Block(25)
 
 	tests := map[string]struct {
 		upgradeHeight    opera.UpgradeHeight
@@ -251,6 +253,16 @@ func TestMakeConfigFromUpgrade_Reports_AvailableSystemContracts(t *testing.T) {
 				Height:   freezeHeight,
 			},
 			wantSysContracts: contractRegistry{"ACCOUNT_FREEZE_REGISTRY_ADDRESS": freezeRegistry.GetAddress()},
+		},
+		"Canto": {
+			upgradeHeight: opera.UpgradeHeight{
+				Upgrades: opera.GetCantoUpgrades(),
+				Height:   cantoHeight,
+			},
+			wantSysContracts: contractRegistry{
+				"HISTORY_STORAGE_ADDRESS": params.HistoryStorageAddress,
+				"NETWORK_RULES_ADDRESS":   netrules.GetAddress(),
+			},
 		},
 	}
 

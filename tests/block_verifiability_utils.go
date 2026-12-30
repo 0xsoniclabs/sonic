@@ -34,6 +34,7 @@ import (
 	"github.com/0xsoniclabs/sonic/gossip"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/evmmodule"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/freeze"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	"github.com/0xsoniclabs/sonic/gossip/evmstore"
 	"github.com/0xsoniclabs/sonic/integration/makefakegenesis"
 	"github.com/0xsoniclabs/sonic/inter"
@@ -308,6 +309,15 @@ func (s *State) ApplyGenesis(genesis *makefakegenesis.GenesisJson) error {
 		s.db.SetNonce(cc.Address(address), account.Nonce)
 		for key, value := range account.Storage {
 			s.db.SetState(cc.Address(address), cc.Key(key), cc.Value(value))
+		}
+		if address == netrules.GetAddress() && genesis.Rules.Upgrades.Canto {
+			storage, err := netrules.InitialStorage(genesis.Rules)
+			if err != nil {
+				return err
+			}
+			for key, value := range storage {
+				s.db.SetState(cc.Address(address), cc.Key(key), cc.Value(value))
+			}
 		}
 	}
 	s.db.EndTransaction()
