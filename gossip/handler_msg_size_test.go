@@ -169,6 +169,11 @@ func TestHandleMsg_OversizedEndPointsAreIgnored(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			// Rejected end-points must be valid, so that only their size matters.
+			var parsed enode.Node
+			require.NoError(t, parsed.UnmarshalText([]byte(test.endPoint)))
+			require.Equal(t, test.stored, len(parsed.String()) <= maxEndPointSize)
+
 			previous := &peerEndPointInfo{}
 			p := newMsgSizeTestPeer(t, &fuzzMsgReadWriter{newEndPointMsg(t, test.endPoint)})
 			p.endPoint.Store(previous)
