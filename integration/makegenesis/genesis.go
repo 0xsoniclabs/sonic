@@ -260,7 +260,9 @@ func (b *GenesisBuilder) ExecuteGenesisTxs(blockProc BlockProc, genesisTxs types
 	}
 
 	bs, es := b.currentEpoch.BlockState.Copy(), b.currentEpoch.EpochState.Copy()
-	es.Rules.Economy.MinGasPrice = big.NewInt(0) // < needed since genesis transactions have gas price 0
+	if !es.Rules.Upgrades.Canto {
+		es.Rules.Economy.MinGasPrice = big.NewInt(0) // < needed since genesis transactions have gas price 0
+	}
 
 	blockCtx := iblockproc.BlockCtx{
 		Idx:     bs.LastBlock.Idx + 1,

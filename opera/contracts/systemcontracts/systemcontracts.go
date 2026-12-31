@@ -25,6 +25,7 @@ import (
 	"slices"
 
 	freezeRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	priorityRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
 	subsidiesRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
@@ -91,6 +92,14 @@ func all() []Contract {
 			freezeRegistry.GetImplementationAddress(),
 			freezeRegistry.GetCode(),
 			func(u opera.Upgrades) bool { return u.AccountFreeze },
+		),
+		proxied(
+			"NetworkRules",
+			"NETWORK_RULES_ADDRESS",
+			netrules.GetAddress(),
+			netrules.GetImplementationAddress(),
+			netrules.GetCode(),
+			func(u opera.Upgrades) bool { return u.Canto },
 		),
 	)
 }

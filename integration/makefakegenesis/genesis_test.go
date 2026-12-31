@@ -22,6 +22,7 @@ import (
 
 	"github.com/0xsoniclabs/sonic/gossip"
 	freezeRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/freeze/registry"
+	"github.com/0xsoniclabs/sonic/gossip/blockproc/netrules"
 	priorityRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/priorities/registry"
 	"github.com/0xsoniclabs/sonic/gossip/blockproc/proxy"
 	subsidiesRegistry "github.com/0xsoniclabs/sonic/gossip/blockproc/subsidies/registry"
@@ -68,6 +69,11 @@ func TestFakeGenesis_DeploysSystemContracts(t *testing.T) {
 	}
 	every := opera.GetAllegroUpgrades()
 	every.GasSubsidies, every.TransactionPriorities, every.AccountFreeze = true, true, true
+	canto := opera.GetCantoUpgrades()
+	netRules := []systemContract{
+		{name: "NetworkRulesProxy", address: netrules.GetAddress(), code: proxy.GetCode(), storage: pointingAt(netrules.GetImplementationAddress())},
+		{name: "NetworkRulesImplementation", address: netrules.GetImplementationAddress(), code: netrules.GetCode()},
+	}
 
 	tests := map[string]struct {
 		json     bool
@@ -76,8 +82,10 @@ func TestFakeGenesis_DeploysSystemContracts(t *testing.T) {
 	}{
 		"store/Sonic":         {json: false, upgrades: opera.GetSonicUpgrades(), want: base},
 		"store/every feature": {json: false, upgrades: every, want: slices.Concat(base, []systemContract{history}, registries)},
+		"store/Canto":         {json: false, upgrades: canto, want: slices.Concat(base, []systemContract{history}, netRules)},
 		"JSON/Sonic":          {json: true, upgrades: opera.GetSonicUpgrades(), want: base},
 		"JSON/every feature":  {json: true, upgrades: every, want: slices.Concat(base, []systemContract{history}, registries)},
+		"JSON/Canto":          {json: true, upgrades: canto, want: slices.Concat(base, []systemContract{history}, netRules)},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -105,7 +113,7 @@ func TestFakeGenesis_DeploysSystemContracts(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Release()
 
-			for _, c := range slices.Concat(base, []systemContract{history}, registries) {
+			for _, c := range slices.Concat(base, []systemContract{history}, registries, netRules) {
 				if !slices.ContainsFunc(test.want, func(w systemContract) bool { return w.address == c.address }) {
 					require.Empty(t, db.GetCode(c.address))
 					continue
@@ -116,6 +124,29 @@ func TestFakeGenesis_DeploysSystemContracts(t *testing.T) {
 					require.Equal(t, val, db.GetState(c.address, key))
 				}
 			}
+			if test.upgrades.Canto {
+				storage, err := netrules.InitialStorage(opera.FakeNetRules(canto))
+				require.NoError(t, err)
+				for key, val := range storage {
+					require.Equal(t, val, db.GetState(netrules.GetAddress(), key))
+				}
+			}
 		})
 	}
+}
+
+func TestJsonGenesis_BeforeCanto_LeavesTheStorageAtTheNetworkRulesAddressUnset(t *testing.T) {
+	genesis := makefakegenesis.GenerateFakeJsonGenesis(opera.GetBrioUpgrades(), makefakegenesis.CreateEqualValidatorStake(1))
+	genesis.Accounts = append(genesis.Accounts, makefakegenesis.Account{Address: netrules.GetAddress(), Code: []byte{1}})
+	genStore, err := makefakegenesis.ApplyGenesisJson(genesis, t.TempDir())
+	require.NoError(t, err)
+	store, err := gossip.NewMemStore(t)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	require.NoError(t, store.ApplyGenesis(genStore.Genesis()))
+	db, err := store.EvmStore().GetCurrentStateDb()
+	require.NoError(t, err)
+	defer db.Release()
+
+	require.Zero(t, db.GetState(netrules.GetAddress(), netrules.SlotFor(netrules.FieldFeatures+1)))
 }

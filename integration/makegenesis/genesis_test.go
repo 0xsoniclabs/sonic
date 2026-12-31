@@ -97,6 +97,26 @@ func TestGenesisBuilder_ExecuteGenesisTxs_ReturnsErrorOfFinalize(t *testing.T) {
 	require.ErrorIs(t, err, injectedErr)
 }
 
+func TestGenesisBuilder_ExecuteGenesisTxs_SealsAZeroMinGasPriceOnlyBeforeCanto(t *testing.T) {
+	tests := map[string]struct {
+		upgrades opera.Upgrades
+		want     *big.Int
+	}{
+		"Brio":  {upgrades: opera.GetBrioUpgrades(), want: big.NewInt(0)},
+		"Canto": {upgrades: opera.GetCantoUpgrades(), want: opera.FakeNetRules(opera.GetCantoUpgrades()).Economy.MinGasPrice},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			builder, err := NewGenesisBuilder(t.TempDir())
+			require.NoError(t, err)
+			finalizeBlockZero(t, builder, opera.FakeNetRules(test.upgrades))
+
+			require.NoError(t, builder.ExecuteGenesisTxs(DefaultBlockProc(), nil))
+			require.Equal(t, test.want, builder.currentEpoch.EpochState.Rules.Economy.MinGasPrice)
+		})
+	}
+}
+
 func TestGenesisBuilder_Build_CleansScratchDirAfterDBExport(t *testing.T) {
 	testCases := map[string]struct {
 		runExport func(s *genesisstore.Store) (io.Reader, error)
