@@ -648,7 +648,8 @@ func (pool *TxPool) ContentFrom(addr common.Address) (types.Transactions, types.
 //
 // The enforceTips parameter can be used to do an extra filtering on the pending
 // transactions and only return those whose **effective** tip is large enough in
-// the next pending execution environment.
+// the next pending execution environment. Local transactions, sponsorship requests
+// and bundle envelopes are exempt.
 func (pool *TxPool) Pending(enforceTips bool) (map[common.Address]types.Transactions, error) {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
@@ -662,7 +663,7 @@ func (pool *TxPool) Pending(enforceTips bool) (map[common.Address]types.Transact
 		// If the miner requests tip enforcement, cap the lists now
 		if enforceTips && !pool.locals.contains(addr) {
 			for i, tx := range txs {
-				if tx.EffectiveGasTipIntCmp(minTip, baseFee) < 0 && !subsidies.IsSponsorshipRequest(tx) {
+				if tx.EffectiveGasTipIntCmp(minTip, baseFee) < 0 && !subsidies.IsSponsorshipRequest(tx) && !bundle.IsEnvelope(tx) {
 					txs = txs[:i]
 					break
 				}

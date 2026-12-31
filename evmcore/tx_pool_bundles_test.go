@@ -29,6 +29,7 @@ import (
 	"github.com/0xsoniclabs/sonic/inter/state"
 	"github.com/0xsoniclabs/sonic/opera"
 	"github.com/0xsoniclabs/sonic/utils"
+	"github.com/0xsoniclabs/sonic/utils/locks"
 	"github.com/Fantom-foundation/lachesis-base/inter/idx"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -269,6 +270,26 @@ func bundleTx(nonce uint64, key *ecdsa.PrivateKey) *types.Transaction {
 		SetEnvelopeNonce(nonce).
 		With(bundle.Step(key, &types.AccessListTx{Nonce: nonce})).
 		Build()
+}
+
+func TestTxPool_Pending_ExemptsEnvelopesFromTipEnforcement(t *testing.T) {
+	pool, key := setupTxPool()
+	defer pool.Stop()
+	pool.waitForIdleReorgLoop_forTesting()
+
+	envelope := types.MustSignNewTx(key, pool.signer, &types.AccessListTx{
+		To:       &bundle.BundleProcessor,
+		GasPrice: big.NewInt(1),
+	})
+	locks.WithLock(&pool.mu, func() {
+		pool.priced.SetBaseFee(big.NewInt(100))
+		pool.all.Add(envelope, false)
+		pool.promoteTx(crypto.PubkeyToAddress(key.PublicKey), envelope.Hash(), envelope)
+	})
+
+	pending, err := pool.Pending(true)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
 }
 
 func TestTxPool_EvictBundleOnlyTransactionsOfProcessedBundles_DropsTheTransactionsAndTheirEnvelope(t *testing.T) {

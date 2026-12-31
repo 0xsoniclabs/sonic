@@ -110,3 +110,30 @@ func testBundle_CanBeProcessedByTheNetworkUsing(t *testing.T, options tests.Inte
 	_, err = client.TransactionReceipt(t.Context(), envelope.Hash())
 	require.ErrorIs(t, err, ethereum.NotFound)
 }
+
+func TestBundle_EnvelopeWithLowGasPriceIsExecuted(t *testing.T) {
+	net := GetIntegrationTestNetWithBundlesEnabled(t)
+
+	client, err := net.GetClient()
+	require.NoError(t, err)
+	defer client.Close()
+
+	accounts := tests.MakeAccountsWithBalance(t, net, 2, big.NewInt(1e18))
+	block, err := client.BlockNumber(t.Context())
+	require.NoError(t, err)
+
+	envelope, plan := bundle.NewBuilder().
+		WithSigner(types.LatestSignerForChainID(net.GetChainId())).
+		SetEarliest(block).
+		SetEnvelopeSenderKey(accounts[0].PrivateKey).
+		SetEnvelopeGasPrice(big.NewInt(1)). // not zero, which would make it a sponsorship request
+		AllOf(Step(t, net, accounts[1], &types.AccessListTx{})).
+		BuildEnvelopeAndPlan()
+
+	_, err = net.Send(envelope)
+	require.NoError(t, err)
+
+	info, err := WaitForBundleExecution(t.Context(), client.Client(), plan.Hash())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.Count)
+}
