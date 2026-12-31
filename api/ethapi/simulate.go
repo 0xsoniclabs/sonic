@@ -475,6 +475,11 @@ func (sim *simulator) processBlock(
 // value, nonce, data and gas, never the signature. No one can sign for the zero
 // address, so a call from it stays internal, as the driver's transactions are.
 //
+// The query runs on the request's gas pool, which earlier calls may have spent.
+// A request whose nonce is wrong is therefore not queried for, so that the query
+// running out of gas does not hide why the call is invalid. Running the call
+// refuses it, as block processing does whether a subsidy covers it or not.
+//
 // The registry is queried in a snapshot that is reverted, so the query leaves
 // nothing behind in the state the call then runs on.
 func (sim *simulator) isCoveredBySubsidy(
@@ -495,6 +500,9 @@ func (sim *simulator) isCoveredBySubsidy(
 		return false, fmt.Errorf("failed to judge call as a sponsorship request: %w", err)
 	}
 	if !subsidies.IsSponsorshipRequest(request) {
+		return false, nil
+	}
+	if nonce := state.GetNonce(from); tx.Nonce() != nonce || nonce == math.MaxUint64 {
 		return false, nil
 	}
 	snapshot := state.Snapshot()
