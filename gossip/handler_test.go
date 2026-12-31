@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/0xsoniclabs/sonic/eventcheck"
 	"github.com/0xsoniclabs/sonic/eventcheck/gaspowercheck"
@@ -190,8 +192,9 @@ func TestHandleMsg_EndPointUpdate_LimitsEnodeSize(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
 
+	id := enode.PubkeyToIDV4(&key.PublicKey)
 	sendEndPoint := func(enode string) (*peer, error) {
-		p := newPeerWithMessage(t, EndPointUpdateMsg, enode)
+		p := newPeerWithMessage(t, id, EndPointUpdateMsg, enode)
 		return p, h.handleMsg(p)
 	}
 
@@ -238,6 +241,18 @@ func TestHandleMsg_EndPointUpdate_LimitsEnodeSize(t *testing.T) {
 	})
 }
 
+func TestHandleMsg_EndPointUpdate_IgnoresEndPointOfAnotherNode(t *testing.T) {
+	h, err := makeFuzzedHandler(t)
+	require.NoError(t, err)
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	other := enode.NewV4(&key.PublicKey, net.IPv4(127, 0, 0, 1), 5050, 5050)
+
+	p := newPeerWithMessage(t, randomID(), EndPointUpdateMsg, other.String())
+	require.NoError(t, h.handleMsg(p))
+	require.Nil(t, p.endPoint.Load())
+}
+
 func TestHandleMsg_PeerInfos_SkipsOversizedEnodes(t *testing.T) {
 	// The handler is not started, as its loops would race for the advisor.
 	config := DefaultConfig(cachescale.Identity)
@@ -256,7 +271,7 @@ func TestHandleMsg_PeerInfos_SkipsOversizedEnodes(t *testing.T) {
 	longest := node.WithHostname(strings.Repeat("a", limit-overhead)).String()
 	tooLong := node.WithHostname(strings.Repeat("a", limit-overhead+1)).String()
 
-	p := newPeerWithMessage(t, PeerInfosMsg, peerInfoMsg{
+	p := newPeerWithMessage(t, randomID(), PeerInfosMsg, peerInfoMsg{
 		Peers: []peerInfo{{Enode: tooLong}, {Enode: longest}},
 	})
 	require.NoError(t, h.handleMsg(p))
@@ -265,7 +280,7 @@ func TestHandleMsg_PeerInfos_SkipsOversizedEnodes(t *testing.T) {
 }
 
 // newPeerWithMessage creates a peer from which the given message can be read.
-func newPeerWithMessage(t *testing.T, code uint64, payload any) *peer {
+func newPeerWithMessage(t *testing.T, id enode.ID, code uint64, payload any) *peer {
 	t.Helper()
 	encoded, err := rlp.EncodeToBytes(payload)
 	require.NoError(t, err)
@@ -274,7 +289,7 @@ func newPeerWithMessage(t *testing.T, code uint64, payload any) *peer {
 		Size:    uint32(len(encoded)),
 		Payload: bytes.NewReader(encoded),
 	}}
-	return newPeer(_Sonic_65, p2p.NewPeer(randomID(), "test-peer", []p2p.Cap{}), rw,
+	return newPeer(_Sonic_65, p2p.NewPeer(id, "test-peer", []p2p.Cap{}), rw,
 		DefaultPeerCacheConfig(cachescale.Identity))
 }
 
@@ -475,6 +490,23 @@ func (rw *handshakeThenPanicReadWriter) WriteMsg(p2p.Msg) error {
 	return nil
 }
 
+func TestUnregisterPeer_DiscardsReportButKeepsPeerKnown(t *testing.T) {
+	env := newTestEnv(2, 1, t)
+	defer func() { require.NoError(t, env.Close()) }()
+	h := env.handler
+	left, other := &peer{Peer: newTestP2PPeer()}, newTestP2PPeer()
+	require.NoError(t, h.peers.RegisterPeer(left))
+	h.connectionAdvisor.UpdatePeers(left.ID(), []*enode.Node{other.Node()})
+	h.connectionAdvisor.UpdatePeers(other.ID(), nil)
+	require.NotNil(t, h.connectionAdvisor.GetRedundantPeerSuggestion())
+
+	h.unregisterPeer(left.id)
+	require.Nil(t, h.connectionAdvisor.GetRedundantPeerSuggestion())
+
+	h.connectionAdvisor.UpdatePeers(other.ID(), []*enode.Node{left.Node()})
+	require.Nil(t, h.connectionAdvisor.GetNewPeerSuggestion())
+}
+
 func TestIsUseless(t *testing.T) {
 	validEnode := enode.MustParse("enode://3f4306c065eaa5d8079e17feb56c03a97577e67af3c9c17496bb8916f102f1ff603e87d2a4ebfa0a2f70b780b85db212618857ea4e9627b24a9b0dd2faeb826e@127.0.0.1:5050")
 	sonicName := "Sonic/v1.0.0-a-61af51c2-1715085138/linux-amd64/go1.21.7"
@@ -494,4 +526,94 @@ func TestIsUseless(t *testing.T) {
 	if !isUseless(validEnode, operaName) {
 		t.Errorf("peer not banned after marking as useless")
 	}
+}
+
+func TestPeerInfoCollectionLoop_PassesProtectedPeersToAdvisor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &peer{Peer: newTestP2PPeer(), rw: &testSession{}}
+		advisor := &advisorStub{}
+		h := &handler{
+			config:            DefaultConfig(cachescale.Identity),
+			peers:             newPeerSet(),
+			connectionAdvisor: advisor,
+		}
+		require.NoError(t, h.peers.RegisterPeer(p))
+
+		stop := make(chan struct{})
+		h.loopsWg.Add(1)
+		go h.peerInfoCollectionLoop(stop)
+		time.Sleep(h.config.Protocol.PeerInfoCollectionPeriod)
+		synctest.Wait()
+		close(stop)
+
+		require.Equal(t, []enode.ID{p.ID()}, advisor.protected)
+	})
+}
+
+// advisorStub records the protected peers it is asked to not suggest.
+type advisorStub struct {
+	topology.ConnectionAdvisor
+	protected []enode.ID
+}
+
+func (a *advisorStub) GetNewPeerSuggestion() *enode.Node { return &enode.Node{} }
+
+func (a *advisorStub) GetRedundantPeerSuggestion(protected ...enode.ID) *enode.ID {
+	a.protected = protected
+	return nil
+}
+
+func TestProtectedPeers_SelectsTrustedStaticAndLongestConnectedPeers(t *testing.T) {
+	tests := map[string]struct{ maxPeers, longestConnected int }{
+		"at least one": {maxPeers: 5, longestConnected: 1},
+		"ten percent":  {maxPeers: 50, longestConnected: 5},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			// Connected first, to check that they do not count as longest connected.
+			peers := connectTrustedAndStaticPeer(t)
+			for range test.longestConnected {
+				peers = append(peers, &peer{Peer: newTestP2PPeer()})
+			}
+			newest := &peer{Peer: newTestP2PPeer()}
+			peers = append([]*peer{newest}, peers...)
+
+			protected := protectedPeers(peers, test.maxPeers)
+			require.Len(t, protected, len(peers)-1)
+			require.NotContains(t, protected, newest.ID())
+		})
+	}
+}
+
+// connectTrustedAndStaticPeer connects two p2p servers and returns the two ends
+// of the connection: one sees a trusted peer, the other one a static peer.
+func connectTrustedAndStaticPeer(t *testing.T) []*peer {
+	t.Helper()
+
+	connected := make(chan *p2p.Peer, 2)
+	start := func() *p2p.Server {
+		key, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		server := &p2p.Server{Config: p2p.Config{
+			PrivateKey:  key,
+			MaxPeers:    1,
+			NoDiscovery: true,
+			ListenAddr:  "127.0.0.1:0",
+			Protocols: []p2p.Protocol{{
+				Run: func(p *p2p.Peer, rw p2p.MsgReadWriter) error {
+					connected <- p
+					_, err := rw.ReadMsg() // blocks until the server stops
+					return err
+				},
+			}},
+		}}
+		require.NoError(t, server.Start())
+		t.Cleanup(server.Stop)
+		return server
+	}
+
+	listener, dialer := start(), start()
+	listener.AddTrustedPeer(dialer.Self())
+	dialer.AddPeer(listener.Self())
+	return []*peer{{Peer: <-connected}, {Peer: <-connected}}
 }
