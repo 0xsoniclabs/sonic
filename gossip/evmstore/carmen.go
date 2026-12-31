@@ -261,7 +261,7 @@ func (c *CarmenStateDB) SetNonce(addr common.Address, nonce uint64, _ tracing.No
 
 func (c *CarmenStateDB) SetCode(addr common.Address, code []byte, _ tracing.CodeChangeReason) []byte {
 	old := bytes.Clone(c.db.GetCode(cc.Address(addr)))
-	c.db.SetCode(cc.Address(addr), code)
+	c.db.SetCode(cc.Address(addr), bytes.Clone(code))
 	return old
 }
 
