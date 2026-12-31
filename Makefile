@@ -2,10 +2,16 @@
 all: sonicd sonictool
 
 GOPROXY ?= "https://proxy.golang.org,direct"
+
+# The release version comes from the tags of the built commit, see version/version.go.
+GIT_TAGS = $(shell git tag --points-at HEAD --list 'v[0-9]*' 2>/dev/null | paste -sd, -)
+VERSION_LDFLAGS = -X github.com/0xsoniclabs/sonic/version.gitTags=$(GIT_TAGS)
+
 .PHONY: sonicd sonictool sonicd-debug
 sonicd:
 	GOPROXY=$(GOPROXY) \
 	go build \
+	    -ldflags "$(VERSION_LDFLAGS)" \
 	    -o build/sonicd \
 	    ./cmd/sonicd && \
 	    ./build/sonicd version
@@ -13,6 +19,7 @@ sonicd:
 sonictool:
 	GOPROXY=$(GOPROXY) \
 	go build \
+	    -ldflags "$(VERSION_LDFLAGS)" \
 	    -o build/sonictool \
 	    ./cmd/sonictool && \
 	    ./build/sonictool --version
@@ -24,7 +31,7 @@ sonicd-debug:
 	GOPROXY=$(GOPROXY) \
 	go build \
 	    -tags enable_debug \
-	    -ldflags "-s -w" \
+	    -ldflags "-s -w $(VERSION_LDFLAGS)" \
 	    -o build/sonicd-debug \
 	    ./cmd/sonicd && \
 	    ./build/sonicd-debug version

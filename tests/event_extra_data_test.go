@@ -71,7 +71,7 @@ func TestEventsContainExtraData(t *testing.T) {
 			// Check that the client version is included in genesis events.
 			if event.SeqNumber == 1 {
 				require.NotNil(t, reportedVersion)
-				require.Equal(t, version.Get().String(), *reportedVersion)
+				require.Equal(t, version.String(), *reportedVersion)
 				numGenesisEvents++
 			} else {
 				require.Nil(t, reportedVersion)

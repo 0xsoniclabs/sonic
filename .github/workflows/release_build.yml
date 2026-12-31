@@ -40,6 +40,9 @@ jobs:
       - name: Build
         run: make
 
+      - name: Check that the binary reports the tag as its version
+        run: ./build/sonicd version | grep -Fx "Version: ${GITHUB_REF_NAME#v}"
+
       - name: Release
         uses: ncipollo/release-action@v1
         with:

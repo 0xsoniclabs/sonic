@@ -29,8 +29,11 @@ import "github.com/0xsoniclabs/sonic/version"
 // This encoding allows for easy comparison of version numbers and their release order.
 type versionNumber uint64
 
-func getVersionNumber() versionNumber {
-	return toVersionNumber(version.Get())
+// getVersionNumber returns the number of the release this node was built from. It
+// returns false if it was not built from a release.
+func getVersionNumber() (versionNumber, bool) {
+	current, ok := version.Get()
+	return toVersionNumber(current), ok
 }
 
 func toVersionNumber(version version.Version) versionNumber {
