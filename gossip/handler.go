@@ -757,8 +757,12 @@ func (h *handler) handleMsg(p *peer) (err error) {
 	if err != nil {
 		return err
 	}
-	if msg.Size > protocolMaxMsgSize {
-		return errResp(ErrMsgTooLarge, "%v > %v", msg.Size, protocolMaxMsgSize)
+	if limit := maxMsgSize(msg.Code); msg.Size > limit {
+		// The sender may only be passing on oversized end-points of other peers.
+		if msg.Code == PeerInfosMsg && msg.Size <= protocolMaxMsgSize {
+			return msg.Discard()
+		}
+		return errResp(ErrMsgTooLarge, "code %v: %v > %v", msg.Code, msg.Size, limit)
 	}
 	defer caution.ExecuteAndReportError(&err, msg.Discard, "failed to discard message")
 
@@ -959,6 +963,9 @@ func (h *handler) handleMsg(p *peer) (err error) {
 	case GetPeerInfosMsg:
 		infos := []peerInfo{}
 		for _, peer := range h.peers.List() {
+			if len(infos) >= hardLimitItems {
+				break
+			}
 			if peer.Useless() {
 				continue
 			}
@@ -1027,6 +1034,8 @@ func (h *handler) handleMsg(p *peer) (err error) {
 		var enode enode.Node
 		if err := enode.UnmarshalText([]byte(encoded)); err != nil {
 			h.Log.Warn("Failed to unmarshal enode", "enode", encoded, "err", err)
+		} else if size := len(enode.String()); size > maxEndPointSize {
+			h.Log.Warn("Ignoring oversized end-point", "size", size, "peer", p.id)
 		} else {
 			p.endPoint.Store(&peerEndPointInfo{
 				enode:     enode,
