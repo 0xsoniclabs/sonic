@@ -1217,6 +1217,68 @@ func TestIsPermissible_BundlesWithInvalidNestedContent_Rejected(t *testing.T) {
 	require.ErrorContains(got, issue.Error())
 }
 
+func TestIsPermissible_NestedBundles_AcceptsSameNestingDepthAsValidateEnvelope(t *testing.T) {
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	rules := opera.Rules{Upgrades: opera.Upgrades{
+		Allegro:            true,
+		Brio:               true,
+		TransactionBundles: true,
+	}}
+
+	envelope := bundle.NewBuilder().
+		With(bundle.Step(key, &types.AccessListTx{})).
+		WithSigner(signer).
+		Build()
+
+	for depth := range bundle.MaxBundleNestingDepth + 2 {
+		t.Run(fmt.Sprintf("depth=%d", depth), func(t *testing.T) {
+			_, _, validationIssue := bundle.ValidateEnvelope(signer, envelope)
+			issue := IsPermissible(envelope, &rules, signer)
+			if depth <= bundle.MaxBundleNestingDepth {
+				require.NoError(t, validationIssue)
+				require.NoError(t, issue)
+			} else {
+				require.ErrorContains(t, validationIssue, "exceeds maximum nesting depth of bundles")
+				require.ErrorContains(t, issue, "exceeds maximum nesting depth of bundles")
+			}
+		})
+		envelope = bundle.NewBuilder().
+			With(bundle.Step(key, envelope)).
+			WithSigner(signer).
+			Build()
+	}
+}
+
+func TestIsPermissible_TooDeeplyNestedEnvelope_IsRejectedWithoutBeingOpened(t *testing.T) {
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	rules := opera.Rules{Upgrades: opera.Upgrades{
+		Allegro:            true,
+		Brio:               true,
+		TransactionBundles: true,
+	}}
+
+	// Opening the innermost envelope would fail with a decoding error.
+	envelope := types.NewTx(&types.AccessListTx{
+		To:   &bundle.BundleProcessor,
+		Data: []byte("not a valid encoding"),
+	})
+	for range bundle.MaxBundleNestingDepth + 1 {
+		envelope = bundle.NewBuilder().
+			With(bundle.Step(key, envelope)).
+			WithSigner(signer).
+			Build()
+	}
+
+	issue := IsPermissible(envelope, &rules, signer)
+	require.ErrorContains(t, issue, "exceeds maximum nesting depth of bundles")
+}
+
 func TestIsPermissible_DetectsNonPermissibleTransactions(t *testing.T) {
 	tests := map[string]struct {
 		transaction *types.Transaction

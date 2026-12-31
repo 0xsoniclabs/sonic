@@ -367,14 +367,14 @@ func IsPermissible(
 	rules *opera.Rules,
 	signer types.Signer,
 ) error {
-	return isPermissibleInternal(tx, rules, signer, false)
+	return isPermissibleInternal(tx, rules, signer, 0)
 }
 
 func isPermissibleInternal(
 	tx *types.Transaction,
 	rules *opera.Rules,
 	signer types.Signer,
-	isInBundle bool,
+	bundleDepth int,
 ) error {
 	if tx == nil {
 		return fmt.Errorf("nil transaction")
@@ -422,7 +422,7 @@ func isPermissibleInternal(
 	// Starting with Brio, rules for bundled transactions are introduced.
 	if rules.Upgrades.Brio {
 		// Bundle-only transactions must not be included in blocks stand-alone.
-		if !isInBundle && bundle.IsBundleOnly(tx) {
+		if bundleDepth == 0 && bundle.IsBundleOnly(tx) {
 			return fmt.Errorf("bundle-only transactions are not supported")
 		}
 
@@ -433,13 +433,17 @@ func isPermissibleInternal(
 				return fmt.Errorf("bundle transactions are disabled")
 			}
 
+			if bundleDepth > bundle.MaxBundleNestingDepth {
+				return fmt.Errorf("exceeds maximum nesting depth of bundles")
+			}
+
 			// Make sure the envelope does not contain non-permissible transactions.
 			txBundle, err := bundle.OpenEnvelope(signer, tx)
 			if err != nil {
 				return fmt.Errorf("invalid bundle envelope: %w", err)
 			}
 			for _, inner := range txBundle.Transactions {
-				if err := isPermissibleInternal(inner, rules, signer, true); err != nil {
+				if err := isPermissibleInternal(inner, rules, signer, bundleDepth+1); err != nil {
 					return fmt.Errorf("bundle contains non-permissible transaction: %w", err)
 				}
 			}

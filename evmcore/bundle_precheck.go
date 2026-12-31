@@ -137,7 +137,7 @@ func getBundleState(
 	// if the plan succeeds without them. Only the bundled transactions are checked
 	// since evaluations are cached by plan hash, which does not cover the envelope.
 	for _, tx := range bundle.Transactions {
-		if err := isPermissibleInternal(tx, &rules, signer, true); err != nil {
+		if err := isPermissibleInternal(tx, &rules, signer, 1); err != nil {
 			return makePermanentlyBlockedState(fmt.Sprintf("bundle contains non-permissible transaction: %v", err))
 		}
 	}
