@@ -51,6 +51,9 @@ func versionAction(ctx *cli.Context) error {
 	if date := version.GitDate(); date != "" {
 		fmt.Println("Git Commit Date:", date)
 	}
+	if version.GitDirty() {
+		fmt.Println("Git Dirty:", true)
+	}
 	fmt.Println("Architecture:", runtime.GOARCH)
 	fmt.Println("Protocol Versions:", gossip.ProtocolVersions)
 	fmt.Println("Go Version:", runtime.Version())

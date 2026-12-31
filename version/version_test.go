@@ -17,8 +17,75 @@
 package version
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestStringWithCommit_ReturnsAvailableInfo(t *testing.T) {
+	version, commit, date, dirty := _version, gitCommit, gitDate, gitDirty
+	t.Cleanup(func() { _version, gitCommit, gitDate, gitDirty = version, commit, date, dirty })
+
+	release := Version{Major: 1, Minor: 2, Patch: 3}
+	candidate := Version{Major: 1, Minor: 2, Patch: 3, ReleaseCandidate: 4}
+	development := Version{Major: 1, Minor: 2, IsDevelopment: true}
+
+	tests := map[string]struct {
+		version      Version
+		commit, date string
+		dirty        bool
+		expected     string
+	}{
+		"no git info": {
+			version:  release,
+			expected: "1.2.3",
+		},
+		"no git info with release candidate": {
+			version:  candidate,
+			expected: "1.2.3-rc.4",
+		},
+		"no git info with dev version": {
+			version:  development,
+			expected: "1.2.0-dev",
+		},
+		"commit": {
+			version: release, commit: "0123456789abcdef",
+			expected: "1.2.3-01234567",
+		},
+		"too short commit": {
+			version: release, commit: "0123456",
+			expected: "1.2.3",
+		},
+		"date": {
+			version: release, date: "1700000000",
+			expected: "1.2.3-1700000000",
+		},
+		"dirty": {
+			version: release, dirty: true,
+			expected: "1.2.3-dirty",
+		},
+		"release": {
+			version: release, commit: "0123456789abcdef", date: "1700000000",
+			expected: "1.2.3-01234567-1700000000",
+		},
+		"release with local changes": {
+			version: release, commit: "0123456789abcdef", date: "1700000000", dirty: true,
+			expected: "1.2.3-01234567-1700000000-dirty",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_version, gitCommit, gitDate, gitDirty = test.version, test.commit, test.date, test.dirty
+			require.Equal(t, test.expected, StringWithCommit())
+		})
+	}
+}
 
 func TestMakeVersion_AcceptValidVersionNumber(t *testing.T) {
 	tests := map[string]struct {
@@ -65,4 +132,88 @@ func TestMakeVersion_DetectsInvalidVersionNumber(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseBuildInfo_ExtractsGitInfoOfSonic(t *testing.T) {
+	const sonic = "github.com/0xsoniclabs/sonic"
+	tests := map[string]struct {
+		module                string
+		revision, time, dirty string
+		wantCommit, wantDate  string
+		wantDirty             bool
+	}{
+		"empty revision": {
+			module: sonic, revision: "",
+			wantCommit: "",
+		},
+		"revision": {
+			module: sonic, revision: "abc",
+			wantCommit: "abc",
+		},
+		"dirty": {
+			module: sonic, dirty: "true",
+			wantDirty: true,
+		},
+		"not dirty": {
+			module: sonic, dirty: "false",
+			wantDirty: false,
+		},
+		"invalid dirty": {
+			module: sonic, dirty: "maybe",
+			wantDirty: false,
+		},
+		"valid time": {
+			module: sonic, time: "2023-11-14T22:13:20Z",
+			wantDate: "1700000000",
+		},
+		"invalid time": {
+			module: sonic, time: "yesterday",
+			wantDate: "",
+		},
+		"all set": {
+			module: sonic, revision: "abc", time: "2023-11-14T22:13:20Z", dirty: "true",
+			wantCommit: "abc", wantDate: "1700000000", wantDirty: true,
+		},
+		"other module": {
+			module: "example.com/other", revision: "abc", time: "2023-11-14T22:13:20Z", dirty: "true",
+			wantCommit: "", wantDate: "", wantDirty: false,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			commit, date, dirty := parseBuildInfo(&debug.BuildInfo{
+				Main: debug.Module{Path: test.module},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: test.revision},
+					{Key: "vcs.time", Value: test.time},
+					{Key: "vcs.modified", Value: test.dirty},
+				},
+			})
+			require.Equal(t, test.wantCommit, commit)
+			require.Equal(t, test.wantDate, date)
+			require.Equal(t, test.wantDirty, dirty)
+		})
+	}
+}
+
+func TestGitInfo_IsEmbeddedByGoBuild(t *testing.T) {
+	if _, err := os.Stat("../.git"); os.IsNotExist(err) {
+		t.Skip("not a git checkout")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+
+	head, err := exec.Command("git", "-c", "log.showSignature=false", "log", "-1", "--format=%H %ct").Output()
+	require.NoError(t, err)
+	commit, date, _ := strings.Cut(strings.TrimSpace(string(head)), " ")
+
+	binary := filepath.Join(t.TempDir(), "sonictool")
+	build := exec.Command("go", "build", "-o", binary, "../cmd/sonictool")
+	build.Stderr = os.Stderr
+	require.NoError(t, build.Run())
+	output, err := exec.Command(binary, "--version").Output()
+	require.NoError(t, err)
+	require.Contains(t, string(output), String()+"-"+commit[:8]+"-"+date)
 }

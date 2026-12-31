@@ -24,7 +24,9 @@ package version
 import (
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"strconv"
+	"time"
 )
 
 // Version information, to be manually updated for each named version.
@@ -57,7 +59,8 @@ func String() string {
 	return Get().String()
 }
 
-// StringWithCommit returns the version string with the commit hash and date.
+// StringWithCommit returns the version string with the commit hash and date,
+// and the suffix "-dirty" if there were uncommitted changes.
 func StringWithCommit() string {
 	vsn := Get().String()
 	if len(gitCommit) >= 8 {
@@ -65,6 +68,9 @@ func StringWithCommit() string {
 	}
 	if gitDate != "" {
 		vsn += "-" + gitDate
+	}
+	if gitDirty {
+		vsn += "-dirty"
 	}
 	return vsn
 }
@@ -79,6 +85,12 @@ func GitCommit() string {
 // is returned.
 func GitDate() string {
 	return gitDate
+}
+
+// GitDirty returns true if the code was built with uncommitted changes. If
+// this information is not available, false is returned.
+func GitDirty() bool {
+	return gitDirty
 }
 
 // Version represents a version of the code.
@@ -150,12 +162,48 @@ func init() {
 	_version = version
 }
 
-// -- set by linker flags --------------------------------------------
+// -- set from the VCS information embedded by the Go toolchain --------
+//
+// `go build` and `go install` embed it by default when run in a git checkout
+// with git installed. `go test` and `go run` do not. Use -buildvcs=true to
+// force it.
 
 var (
-	// gitCommit is the commit hash, set by the Makefile.
+	// gitCommit is the commit hash.
 	gitCommit = ""
 
-	// gitDate is the commit date, set by the Makefile.
+	// gitDate is the commit date as a Unix timestamp in seconds.
 	gitDate = ""
+
+	// gitDirty is true if there were uncommitted changes.
+	gitDirty = false
 )
+
+func init() {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		gitCommit, gitDate, gitDirty = parseBuildInfo(info)
+	}
+}
+
+// parseBuildInfo extracts the VCS information from the given build info. Values
+// that are not available are left empty.
+func parseBuildInfo(info *debug.BuildInfo) (commit, date string, dirty bool) {
+	// The VCS information describes the main module, which is not Sonic if this
+	// package is used as a dependency.
+	if info.Main.Path != "github.com/0xsoniclabs/sonic" {
+		return "", "", false
+	}
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			commit = setting.Value
+		case "vcs.time":
+			if t, err := time.Parse(time.RFC3339, setting.Value); err == nil {
+				date = strconv.FormatInt(t.Unix(), 10)
+			}
+		case "vcs.modified":
+			dirty = setting.Value == "true"
+		}
+	}
+	return commit, date, dirty
+}
